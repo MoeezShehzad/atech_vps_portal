@@ -318,7 +318,7 @@ export default function Checkout() {
                 customStorage: orderData.plan?.storageGb,
                 username: orderData.adminUsername || (() => {
                   const osN = (orderData.os?.name || '').toLowerCase();
-                  if (osN.includes('windows')) return 'user';
+                  if (osN.includes('windows')) return (osN.includes('server') || osN.includes('2022') || osN.includes('2025')) ? 'Administrator' : 'user';
                   if (osN.includes('alma') || osN.includes('centos') || osN.includes('rhel') || osN.includes('rocky')) return 'admin';
                   if (osN.includes('debian')) return 'user';
                   return 'ubuntu';

@@ -379,7 +379,10 @@ export default function Dashboard() {
 
   const getDefaultAdminUserForOs = (imgName?: string, osFam?: string): string => {
     const combined = `${imgName || ''} ${osFam || ''}`.toLowerCase();
-    if (combined.includes('windows')) return 'user';
+    if (combined.includes('windows')) {
+      if (combined.includes('server') || combined.includes('2022') || combined.includes('2025')) return 'Administrator';
+      return 'user';
+    }
     if (combined.includes('alma') || combined.includes('centos') || combined.includes('rhel') || combined.includes('rocky')) return 'admin';
     if (combined.includes('debian')) return 'user';
     return 'ubuntu';
@@ -3161,7 +3164,9 @@ export default function Dashboard() {
                     <div className="grid grid-cols-2 gap-2 text-xs pt-0.5">
                       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-sky-100 dark:border-sky-900/40">
                         <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Default Username</span>
-                        <strong className="text-slate-900 dark:text-white font-mono text-xs">user</strong>
+                        <strong className="text-slate-900 dark:text-white font-mono text-xs">
+                          {getDefaultAdminUserForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}
+                        </strong>
                       </div>
                       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-sky-100 dark:border-sky-900/40">
                         <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Default Password</span>
@@ -3172,7 +3177,7 @@ export default function Dashboard() {
                     </div>
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Your Windows VM boots with pre-configured desktop access for <strong>user</strong> (password: <strong className="font-mono">{getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}</strong>). You can change credentials inside Windows Settings anytime.
+                      Your Windows VM boots with pre-configured desktop access for <strong>{getDefaultAdminUserForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}</strong> (password: <strong className="font-mono">{getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}</strong>). You can change credentials inside Windows Settings anytime.
                     </p>
                   </div>
                 ) : (

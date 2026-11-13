@@ -510,9 +510,15 @@ export async function deployVM(req, res) {
     );
 
     const osNameLower = (image?.name || '').toLowerCase();
+    const isWindowsServer = isWindows && (
+      osNameLower.includes('server') ||
+      osNameLower.includes('2022') ||
+      osNameLower.includes('2025') ||
+      (image?.version && (String(image.version).includes('2022') || String(image.version).includes('2025')))
+    );
     let defaultOsUser = 'ubuntu';
     if (isWindows) {
-      defaultOsUser = 'user';
+      defaultOsUser = isWindowsServer ? 'Administrator' : 'user';
     } else if (osNameLower.includes('alma') || osNameLower.includes('centos') || osNameLower.includes('rhel') || osNameLower.includes('rocky')) {
       defaultOsUser = 'admin';
     } else if (osNameLower.includes('debian')) {
@@ -520,7 +526,11 @@ export async function deployVM(req, res) {
     }
 
     const adminUsername = (username && username.trim())
-      ? (isWindows ? (username.toLowerCase() === 'administrator' ? 'user' : username.trim()) : username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+      ? (isWindows
+          ? (isWindowsServer
+              ? (username.toLowerCase() === 'user' ? 'Administrator' : username.trim())
+              : (username.toLowerCase() === 'administrator' ? 'user' : username.trim()))
+          : username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
       : defaultOsUser;
 
     let defaultOsPassword = 'root';
