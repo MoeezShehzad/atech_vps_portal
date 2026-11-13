@@ -319,6 +319,49 @@ function parseJsonBody(req) {
   });
 }
 
+function runPowerShell(scriptName, params = {}) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(SCRIPTS_DIR, scriptName);
+    const paramList = Object.entries(params)
+      .filter(([_, v]) => v !== undefined && v !== null)
+      .map(([k, v]) => `-${k} "${v}"`)
+      .join(' ');
+
+    const cmd = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath}" ${paramList}`;
+    console.log(`[AGENT EXEC] ${cmd}`);
+
+    exec(cmd, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+      console.log(`[AGENT STDOUT]\n${stdout}`);
+      if (stderr) console.warn(`[AGENT STDERR]\n${stderr}`);
+
+      if (err) {
+        console.error(`[AGENT ERROR] ${err.message}`);
+        return reject({ error: err.message, stderr, stdout });
+      }
+
+      // Try parsing JSON from script output (lines from bottom up)
+      const lines = stdout.trim().split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i].trim();
+        if ((line.startsWith('{') && line.endsWith('}')) || (line.startsWith('[') && line.endsWith(']'))) {
+          try {
+            return resolve(JSON.parse(line));
+          } catch (e) {}
+        }
+      }
+      try {
+        const jsonMatch = stdout.match(/(\[[\s\S]*\]|\{[\s\S]*\})/);
+        if (jsonMatch) {
+          return resolve(JSON.parse(jsonMatch[0]));
+        }
+      } catch (e) {
+        // Fall back to raw output
+      }
+      resolve({ status: 'SUCCESS', output: stdout });
+    });
+  });
+}
+
 let bulkStatusCache = { data: null, timestamp: 0 };
 let bulkStatusPromise = null;
 const metricsCache = new Map();
