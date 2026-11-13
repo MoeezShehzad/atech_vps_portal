@@ -523,7 +523,18 @@ export async function deployVM(req, res) {
       ? (isWindows ? (username.toLowerCase() === 'administrator' ? 'user' : username.trim()) : username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
       : defaultOsUser;
 
-    const effectiveAdminPassword = (password && password.trim()) ? password.trim() : (isWindows ? '' : 'root');
+    let defaultOsPassword = 'root';
+    if (isWindows) {
+      if (osNameLower.includes('2025') || (image?.version && String(image.version).includes('2025'))) {
+        defaultOsPassword = 'Admin@123';
+      } else if (osNameLower.includes('2022') || (image?.version && String(image.version).includes('2022'))) {
+        defaultOsPassword = 'admin@123';
+      } else {
+        defaultOsPassword = 'Admin@123';
+      }
+    }
+
+    const effectiveAdminPassword = (password && password.trim()) ? password.trim() : defaultOsPassword;
 
     // Get an active HyperV host
     let host = await prisma.hyperVHost.findFirst({
@@ -760,7 +771,7 @@ export async function deployVM(req, res) {
         vmName: cleanVmName,
         ipAddress: ipRecord?.ipAddress || 'Allocated via DHCP',
         username: adminUsername,
-        password: isWindows ? (effectiveAdminPassword || 'None (Direct Login)') : effectiveAdminPassword,
+        password: effectiveAdminPassword,
         os: image?.name || (isWindows ? 'Windows Server 2025' : 'Linux'),
       }).catch((mailErr) => {
         console.warn('[VM Provision Email Warning]:', mailErr.message);

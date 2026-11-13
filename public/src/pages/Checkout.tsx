@@ -323,7 +323,11 @@ export default function Checkout() {
                   if (osN.includes('debian')) return 'user';
                   return 'ubuntu';
                 })(),
-                password: orderData.rootPassword || 'root',
+                password: orderData.rootPassword || (() => {
+                  const osN = (orderData.os?.name || '').toLowerCase();
+                  if (osN.includes('windows')) return osN.includes('2022') ? 'admin@123' : 'Admin@123';
+                  return 'root';
+                })(),
                 authMethod: 'password',
                 enableBackups: orderData.addons?.some((a: any) => a.name?.toLowerCase().includes('backup')),
                 appId: orderData.appId || undefined,

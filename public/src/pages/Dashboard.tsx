@@ -385,21 +385,28 @@ export default function Dashboard() {
     return 'ubuntu';
   };
 
+  const getDefaultPasswordForOs = (imgName?: string, osFam?: string): string => {
+    const combined = `${imgName || ''} ${osFam || ''}`.toLowerCase();
+    if (combined.includes('windows')) {
+      if (combined.includes('2025')) return 'Admin@123';
+      if (combined.includes('2022')) return 'admin@123';
+      return 'Admin@123';
+    }
+    return 'root';
+  };
+
   const handleImageChange = (newImageId: number) => {
     setSelectedImageId(newImageId);
     const targetImg = catalogImages.find((img) => img.imageId === newImageId);
     const targetIsWindows = targetImg ? (targetImg.osFamily?.toLowerCase() === 'windows' || targetImg.name?.toLowerCase().includes('windows')) : false;
 
     const autoUser = getDefaultAdminUserForOs(targetImg?.name, targetImg?.osFamily);
+    const autoPass = getDefaultPasswordForOs(targetImg?.name, targetImg?.osFamily);
     setDeployUsername(autoUser);
+    setDeployPassword(autoPass);
 
     if (targetIsWindows) {
-      setDeployPassword('');
       setAuthMethod('password');
-    } else {
-      if (!deployPassword) {
-        setDeployPassword('root');
-      }
     }
   };
 
@@ -722,7 +729,7 @@ export default function Dashboard() {
         customRam,
         customStorage,
         username: deployUsername.trim() || getDefaultAdminUserForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily),
-        password: isSelectedWindows ? '' : (deployPassword.trim() || 'root'),
+        password: deployPassword.trim() || getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily),
         authMethod: isSelectedWindows ? 'password' : authMethod,
         appId: deployTab === 'apps' && selectedAppId && !isSelectedWindows ? selectedAppId : undefined,
         enableBackups: deployBackupsEnabled,
@@ -3157,13 +3164,15 @@ export default function Dashboard() {
                         <strong className="text-slate-900 dark:text-white font-mono text-xs">user</strong>
                       </div>
                       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-sky-100 dark:border-sky-900/40">
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Initial Password</span>
-                        <span className="text-emerald-600 dark:text-emerald-400 font-mono text-xs font-semibold">None (Direct Auto-Logon)</span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Default Password</span>
+                        <strong className="text-slate-900 dark:text-white font-mono text-xs">
+                          {getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}
+                        </strong>
                       </div>
                     </div>
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Your Windows VM boots with instant passwordless desktop access as <strong>user</strong>. You can change credentials inside Windows Settings anytime.
+                      Your Windows VM boots with pre-configured desktop access for <strong>user</strong> (password: <strong className="font-mono">{getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}</strong>). You can change credentials inside Windows Settings anytime.
                     </p>
                   </div>
                 ) : (
