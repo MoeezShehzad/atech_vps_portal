@@ -96,7 +96,7 @@ try {
     if ($AdminPassword) {
         $SafePass = $AdminPassword -replace '"', '\"'
         # Update baseline users (root and ubuntu)
-        $Commands += "echo $DefaultPass | sudo -S bash -c `"echo 'ubuntu:$SafePass' | chpasswd && echo 'root:$SafePass' | chpasswd`""
+        $Commands += "echo $DefaultPass | sudo -S bash -c `"for U in ubuntu admin user root $SafeUser; do if id -u \$U >/dev/null 2>&1; then echo "\$U:\$SafePass" | chpasswd; fi; done`""
 
         # Create custom username if specified
         if ($AdminUsername -and ($AdminUsername -ne 'ubuntu') -and ($AdminUsername -ne 'root')) {

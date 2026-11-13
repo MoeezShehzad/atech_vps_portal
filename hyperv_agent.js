@@ -64,7 +64,54 @@ function checkPortOpen(host, port, timeout = 2500) {
   });
 }
 
-async function provisionGuestVM({ vmName, adminUsername, adminPassword, sshPublicKey, appId }) {
+function tryConnectSSH(targetIp, user, pass) {
+  return new Promise((resolve) => {
+    const conn = new SSHClient();
+    let handled = false;
+    const timeout = setTimeout(() => {
+      if (!handled) {
+        handled = true;
+        try { conn.end(); } catch (_) {}
+        resolve(null);
+      }
+    }, 4500);
+
+    conn.on('ready', () => {
+      if (!handled) {
+        handled = true;
+        clearTimeout(timeout);
+        resolve({ conn, connectedUser: user });
+      }
+    });
+
+    conn.on('error', () => {
+      if (!handled) {
+        handled = true;
+        clearTimeout(timeout);
+        try { conn.end(); } catch (_) {}
+        resolve(null);
+      }
+    });
+
+    try {
+      conn.connect({
+        host: targetIp,
+        port: 22,
+        username: user,
+        password: pass,
+        readyTimeout: 4000,
+      });
+    } catch (_) {
+      if (!handled) {
+        handled = true;
+        clearTimeout(timeout);
+        resolve(null);
+      }
+    }
+  });
+}
+
+async function provisionGuestVM({ vmName, adminUsername, adminPassword, sshPublicKey, appId, osFamily }) {
   console.log(`[GUEST PROVISIONER] Starting background provisioning for VM '${vmName}'${appId ? ` (App: ${appId})` : ''}...`);
   const deadline = Date.now() + 150000; // 2.5 minutes timeout
   let targetIp = null;
@@ -91,142 +138,168 @@ async function provisionGuestVM({ vmName, adminUsername, adminPassword, sshPubli
     return;
   }
 
-  console.log(`[GUEST PROVISIONER] VM '${vmName}' is reachable at ${targetIp}:22. Running guest initialization...`);
+  console.log(`[GUEST PROVISIONER] VM '${vmName}' is reachable at ${targetIp}:22. Running multi-distro guest initialization...`);
 
-  const defaultUser = 'ubuntu';
-  const defaultPass = 'root';
+  const effectivePass = adminPassword || 'root';
+  const targetUser = (adminUsername || 'ubuntu').toLowerCase().replace(/[^a-z0-9_-]/g, '');
 
-  return new Promise((resolve) => {
-    const conn = new SSHClient();
-    conn.on('ready', () => {
-      console.log(`[GUEST PROVISIONER] SSH connected to ${targetIp} as ${defaultUser}.`);
+  // Ordered candidate list for initial SSH handshake
+  const candidateUsers = [
+    targetUser,
+    'admin',     // AlmaLinux / RHEL / Rocky
+    'user',      // Debian 12
+    'ubuntu',    // Ubuntu
+    'almalinux', // Cloud-init default
+    'debian',    // Cloud-init default
+    'root'       // Root fallback
+  ].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
 
-      const effectivePass = adminPassword || defaultPass;
-      const b64Pass = Buffer.from(effectivePass).toString('base64');
-      const safeUser = (adminUsername || defaultUser).toLowerCase().replace(/[^a-z0-9_-]/g, '');
-      const cleanHostname = (vmName || '').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '') || targetIp.replace(/\./g, '-');
+  const candidatePasses = [
+    effectivePass,
+    'root',
+    'admin',
+    ''
+  ].filter((v, i, a) => a.indexOf(v) === i);
 
-      let script = `
-# 1. First establish passwordless sudo so subsequent operations never fail
-echo "${defaultPass}" | sudo -S bash -c "echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/99-ubuntu-nopasswd && chmod 0440 /etc/sudoers.d/99-ubuntu-nopasswd" 2>/dev/null || true
+  let activeSession = null;
+  for (const u of candidateUsers) {
+    for (const p of candidatePasses) {
+      console.log(`[GUEST PROVISIONER] Probing SSH auth to ${targetIp} with user '${u}'...`);
+      const attempt = await tryConnectSSH(targetIp, u, p);
+      if (attempt) {
+        activeSession = attempt;
+        console.log(`[GUEST PROVISIONER] Authenticated successfully as '${u}'.`);
+        break;
+      }
+    }
+    if (activeSession) break;
+  }
 
-# 2. Disk and partition expansion
-sudo growpart /dev/sda 3 2>/dev/null || true
-sudo pvresize /dev/sda3 2>/dev/null || true
-sudo lvextend -l +100%FREE /dev/ubuntu-vg/ubuntu-lv 2>/dev/null || true
-sudo resize2fs /dev/ubuntu-vg/ubuntu-lv 2>/dev/null || true
+  if (!activeSession) {
+    console.warn(`[GUEST PROVISIONER] Unable to authenticate over SSH to ${targetIp} with any known credential pattern.`);
+    return;
+  }
 
-# 3. Hostname setup
-sudo hostnamectl set-hostname "${cleanHostname}" 2>/dev/null || true
-echo "${cleanHostname}" | sudo tee /etc/hostname >/dev/null 2>&1 || true
-sudo sed -i 's/127.0.1.1.*/127.0.1.1 ${cleanHostname}/g' /etc/hosts 2>/dev/null || true
-echo "127.0.0.1 ${cleanHostname}" | sudo tee -a /etc/hosts >/dev/null 2>&1 || true
+  const { conn, connectedUser } = activeSession;
+  const b64Pass = Buffer.from(effectivePass).toString('base64');
+  const cleanHostname = (vmName || '').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '') || targetIp.replace(/\./g, '-');
 
-# 4. User and password synchronization
+  let script = `
+# --- ATC CLOUD MULTI-DISTRO GUEST PROVISIONER ---
 P=\$(echo '${b64Pass}' | base64 -d)
-echo "ubuntu:\$P" | sudo chpasswd
-echo "root:\$P" | sudo chpasswd
+CLEAN_HOST="${cleanHostname}"
+SAFE_USER="${targetUser}"
+CONN_USER="${connectedUser}"
 
-# 5. Ensure SSH password authentication is enabled
+# 1. Detect Administrative Group: 'wheel' for AlmaLinux/RHEL/CentOS, 'sudo' for Debian/Ubuntu
+ADMIN_GRP="sudo"
+if getent group wheel >/dev/null 2>&1; then
+  ADMIN_GRP="wheel"
+fi
+
+# 2. Grant passwordless sudo to all known baseline accounts so automation never halts
+for U in "\$CONN_USER" "admin" "user" "ubuntu" "root" "\$SAFE_USER"; do
+  if id -u "\$U" >/dev/null 2>&1; then
+    echo "\$U ALL=(ALL) NOPASSWD:ALL" | sudo tee "/etc/sudoers.d/99-\${U}-nopasswd" >/dev/null 2>&1 || true
+    sudo chmod 0440 "/etc/sudoers.d/99-\${U}-nopasswd" 2>/dev/null || true
+  fi
+done
+
+# 3. Create target user if missing & configure sudo/wheel
+if ! id -u "\$SAFE_USER" >/dev/null 2>&1; then
+  sudo useradd -m -s /bin/bash -G "\$ADMIN_GRP" "\$SAFE_USER" 2>/dev/null || true
+fi
+sudo usermod -aG "\$ADMIN_GRP" "\$SAFE_USER" 2>/dev/null || true
+echo "\$SAFE_USER ALL=(ALL) NOPASSWD:ALL" | sudo tee "/etc/sudoers.d/99-\${SAFE_USER}-nopasswd" >/dev/null 2>&1 || true
+sudo chmod 0440 "/etc/sudoers.d/99-\${SAFE_USER}-nopasswd" 2>/dev/null || true
+
+# 4. Dynamic Password Injection: Apply requested password to target user, distribution defaults, and root
+for U in "\$SAFE_USER" "admin" "user" "ubuntu" "root"; do
+  if id -u "\$U" >/dev/null 2>&1; then
+    echo "\$U:\$P" | sudo chpasswd 2>/dev/null || true
+    sudo usermod -U "\$U" 2>/dev/null || true
+    sudo chage -d "\$(date +%Y-%m-%d)" "\$U" 2>/dev/null || true
+    sudo chage -m 0 -M 99999 -I -1 -E -1 "\$U" 2>/dev/null || true
+  fi
+done
+
+# 5. Cloud-Init Enforcement: Enforce ssh_pwauth and unlock passwords permanently
+if [ -d /etc/cloud/cloud.cfg.d ]; then
+  cat << 'EOF' | sudo tee /etc/cloud/cloud.cfg.d/99-atech-auth.cfg >/dev/null
+ssh_pwauth: true
+disable_root: false
+lock_passwd: false
+cloud_init_modules:
+ - set_hostname
+ - update_hostname
+ - users-groups
+ - ssh
+EOF
+fi
+if [ -f /etc/cloud/cloud.cfg ]; then
+  sudo sed -i 's/ssh_pwauth:\s*false/ssh_pwauth: true/g' /etc/cloud/cloud.cfg 2>/dev/null || true
+  sudo sed -i 's/lock_passwd:\s*true/lock_passwd: false/g' /etc/cloud/cloud.cfg 2>/dev/null || true
+fi
+
+# 6. SSH Server Configuration: Enable password authentication and root login
 sudo sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config 2>/dev/null || true
 sudo sed -i 's/^PasswordAuthentication no/PasswordAuthentication yes/' /etc/ssh/sshd_config.d/*.conf 2>/dev/null || true
-sudo systemctl reload ssh 2>/dev/null || sudo systemctl restart ssh 2>/dev/null || true
+sudo sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config 2>/dev/null || true
+# Restart SSH daemon (sshd on AlmaLinux/RHEL, ssh on Debian/Ubuntu)
+sudo systemctl reload sshd 2>/dev/null || sudo systemctl restart sshd 2>/dev/null || sudo systemctl reload ssh 2>/dev/null || sudo systemctl restart ssh 2>/dev/null || true
+
+# 7. Hostname Configuration
+sudo hostnamectl set-hostname "\$CLEAN_HOST" 2>/dev/null || true
+echo "\$CLEAN_HOST" | sudo tee /etc/hostname >/dev/null 2>&1 || true
+sudo sed -i "s/127.0.1.1.*/127.0.1.1 \$CLEAN_HOST/g" /etc/hosts 2>/dev/null || true
+echo "127.0.0.1 \$CLEAN_HOST" | sudo tee -a /etc/hosts >/dev/null 2>&1 || true
+
+# 8. Multi-Distro Partition and Filesystem Expansion (ext4 & XFS)
+ROOT_DEV=\$(findmnt -n -o SOURCE / 2>/dev/null || df / | tail -1 | awk '{print \$1}')
+if [ -n "\$ROOT_DEV" ]; then
+  ROOT_DISK=\$(lsblk -no PKNAME "\$ROOT_DEV" 2>/dev/null | head -n1 || echo "")
+  PART_NUM=\$(echo "\$ROOT_DEV" | grep -o '[0-9]*\$' || echo "")
+  if [ -n "\$ROOT_DISK" ] && [ -n "\$PART_NUM" ]; then
+    sudo growpart "/dev/\$ROOT_DISK" "\$PART_NUM" 2>/dev/null || true
+  fi
+  if sudo vgs >/dev/null 2>&1; then
+    sudo pvresize "/dev/\${ROOT_DISK}\${PART_NUM}" 2>/dev/null || true
+    sudo lvextend -l +100%FREE "\$ROOT_DEV" 2>/dev/null || true
+  fi
+  sudo resize2fs "\$ROOT_DEV" 2>/dev/null || true
+  sudo xfs_growfs / 2>/dev/null || true
+fi
 `;
 
-      if (safeUser !== 'ubuntu' && safeUser !== 'root') {
-        script += `
-id -u ${safeUser} 2>/dev/null || sudo useradd -m -s /bin/bash -G sudo ${safeUser}
-echo "${safeUser}:\$P" | sudo chpasswd
-echo "${safeUser} ALL=(ALL) NOPASSWD:ALL" | sudo tee /etc/sudoers.d/99-${safeUser}-nopasswd >/dev/null && sudo chmod 0440 /etc/sudoers.d/99-${safeUser}-nopasswd
-`;
-      }
-
-      if (sshPublicKey && sshPublicKey.trim()) {
-        const cleanKey = sshPublicKey.trim().replace(/"/g, '\\"');
-        const userHome = safeUser === 'root' ? '/root' : `/home/${safeUser}`;
-        script += `
+  if (sshPublicKey && sshPublicKey.trim()) {
+    const cleanKey = sshPublicKey.trim().replace(/"/g, '\"');
+    const userHome = targetUser === 'root' ? '/root' : `/home/${targetUser}`;
+    script += `
+# 9. SSH Public Key Injection
 sudo mkdir -p ${userHome}/.ssh && sudo chmod 700 ${userHome}/.ssh
 echo "${cleanKey}" | sudo tee -a ${userHome}/.ssh/authorized_keys >/dev/null
 sudo chmod 600 ${userHome}/.ssh/authorized_keys
-sudo chown -R ${safeUser}:${safeUser} ${userHome}/.ssh 2>/dev/null || true
+sudo chown -R ${targetUser}:${targetUser} ${userHome}/.ssh 2>/dev/null || true
 sudo mkdir -p /root/.ssh && sudo chmod 700 /root/.ssh
 echo "${cleanKey}" | sudo tee -a /root/.ssh/authorized_keys >/dev/null
 sudo chmod 600 /root/.ssh/authorized_keys
 `;
-      }
+  }
 
-      conn.exec(script, (err, stream) => {
-        if (err) {
-          console.error(`[GUEST PROVISIONER ERROR] Exec failed:`, err.message);
-          conn.end();
-          return resolve();
-        }
-        stream.on('data', (d) => console.log(`[GUEST STDOUT] ${d.toString().trim()}`));
-        stream.stderr.on('data', (d) => console.warn(`[GUEST STDERR] ${d.toString().trim()}`));
-        stream.on('close', (code) => {
-          console.log(`[GUEST PROVISIONER DONE] VM '${vmName}' guest configuration finished with code ${code}.`);
-          conn.end();
-          resolve();
-        });
-      });
-    });
-
-    conn.on('error', (err) => {
-      console.warn(`[GUEST PROVISIONER] SSH initial connection failed (${err.message}). Trying user ${adminUsername}...`);
-      // If default credentials failed, perhaps user was already provisioned
-      conn.end();
-      resolve();
-    });
-
-    conn.connect({
-      host: targetIp,
-      port: 22,
-      username: defaultUser,
-      password: defaultPass,
-      readyTimeout: 10000,
-    });
-  });
-}
-
-function runPowerShell(scriptName, params = {}) {
-  return new Promise((resolve, reject) => {
-    const scriptPath = path.join(SCRIPTS_DIR, scriptName);
-    const paramList = Object.entries(params)
-      .filter(([_, v]) => v !== undefined && v !== null)
-      .map(([k, v]) => `-${k} "${v}"`)
-      .join(' ');
-
-    const cmd = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath}" ${paramList}`;
-    console.log(`[AGENT EXEC] ${cmd}`);
-
-    exec(cmd, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
-      console.log(`[AGENT STDOUT]\n${stdout}`);
-      if (stderr) console.warn(`[AGENT STDERR]\n${stderr}`);
-
+  return new Promise((resolve) => {
+    conn.exec(script, (err, stream) => {
       if (err) {
-        console.error(`[AGENT ERROR] ${err.message}`);
-        return reject({ error: err.message, stderr, stdout });
+        console.error('[GUEST PROVISIONER ERROR] Exec failed:', err.message);
+        conn.end();
+        return resolve();
       }
-
-      // Try parsing JSON from script output (lines from bottom up)
-      const lines = stdout.trim().split(/\r?\n/);
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i].trim();
-        if ((line.startsWith('{') && line.endsWith('}')) || (line.startsWith('[') && line.endsWith(']'))) {
-          try {
-            return resolve(JSON.parse(line));
-          } catch (e) {}
-        }
-      }
-      try {
-        const jsonMatch = stdout.match(/(\[[\s\S]*\]|\{[\s\S]*\})/);
-        if (jsonMatch) {
-          return resolve(JSON.parse(jsonMatch[0]));
-        }
-      } catch (e) {
-        // Fall back to raw output
-      }
-      resolve({ status: 'SUCCESS', output: stdout });
+      stream.on('data', (d) => console.log(`[GUEST STDOUT] ${d.toString().trim()}`));
+      stream.stderr.on('data', (d) => console.warn(`[GUEST STDERR] ${d.toString().trim()}`));
+      stream.on('close', (code) => {
+        console.log(`[GUEST PROVISIONER DONE] VM '${vmName}' multi-distro configuration finished with code ${code}.`);
+        conn.end();
+        resolve();
+      });
     });
   });
 }
@@ -502,7 +575,7 @@ const server = http.createServer(async (req, res) => {
         return res.end(JSON.stringify({ error: 'vmName and newPassword are required' }));
       }
 
-      const isWinReset = (adminUsername && ['user', 'administrator'].includes(adminUsername.toLowerCase()));
+      const isWinReset = (adminUsername && ['administrator'].includes(adminUsername.toLowerCase())) || (data.osFamily && data.osFamily.toLowerCase() === 'windows');
       if (!isWinReset) {
         await provisionGuestVM({
           vmName,

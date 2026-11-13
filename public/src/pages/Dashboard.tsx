@@ -377,18 +377,27 @@ export default function Dashboard() {
     }
   };
 
+  const getDefaultAdminUserForOs = (imgName?: string, osFam?: string): string => {
+    const combined = `${imgName || ''} ${osFam || ''}`.toLowerCase();
+    if (combined.includes('windows')) return 'user';
+    if (combined.includes('alma') || combined.includes('centos') || combined.includes('rhel') || combined.includes('rocky')) return 'admin';
+    if (combined.includes('debian')) return 'user';
+    return 'ubuntu';
+  };
+
   const handleImageChange = (newImageId: number) => {
     setSelectedImageId(newImageId);
     const targetImg = catalogImages.find((img) => img.imageId === newImageId);
     const targetIsWindows = targetImg ? (targetImg.osFamily?.toLowerCase() === 'windows' || targetImg.name?.toLowerCase().includes('windows')) : false;
 
+    const autoUser = getDefaultAdminUserForOs(targetImg?.name, targetImg?.osFamily);
+    setDeployUsername(autoUser);
+
     if (targetIsWindows) {
-      setDeployUsername('user');
       setDeployPassword('');
       setAuthMethod('password');
     } else {
-      if (deployUsername === 'user' || deployUsername === 'Administrator') {
-        setDeployUsername('ubuntu');
+      if (!deployPassword) {
         setDeployPassword('root');
       }
     }
@@ -712,7 +721,7 @@ export default function Dashboard() {
         customCpu,
         customRam,
         customStorage,
-        username: isSelectedWindows ? 'user' : (deployUsername.trim() || 'ubuntu'),
+        username: deployUsername.trim() || getDefaultAdminUserForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily),
         password: isSelectedWindows ? '' : (deployPassword.trim() || 'root'),
         authMethod: isSelectedWindows ? 'password' : authMethod,
         appId: deployTab === 'apps' && selectedAppId && !isSelectedWindows ? selectedAppId : undefined,

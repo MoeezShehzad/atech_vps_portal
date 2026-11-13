@@ -11,6 +11,10 @@ const filesToSync = [
   'routes/pricing.js',
   'prisma/seed.js',
   'seed_data.js',
+  'hyperv_agent.js',
+  'scripts/hyperv/Create-VPS.ps1',
+  'scripts/hyperv/Resize-VPS.ps1',
+  'scripts/hyperv/Configure-Guest.ps1',
   'public/src/services/pricingApi.ts',
   'public/src/components/StorageAndDisks.tsx',
   'public/src/pages/Pricing.tsx',
@@ -21,8 +25,9 @@ const filesToSync = [
   'public/src/pages/AdminDashboard.tsx'
 ];
 
+const targetHost = process.env.UBUNTU_VM_IP || '172.22.122.34';
 const conn = new Client();
-console.log('Connecting to Ubuntu VM 172.24.210.109...');
+console.log(`Connecting to Ubuntu VM ${targetHost}...`);
 
 conn.on('ready', () => {
   console.log('SSH connection ready. Opening SFTP...');
@@ -89,7 +94,7 @@ conn.on('ready', () => {
 }).on('error', err => {
   console.error('SSH connect error:', err);
 }).connect({
-  host: '172.24.210.109',
+  host: targetHost,
   port: 22,
   username: 'ubuntu',
   password: 'root',

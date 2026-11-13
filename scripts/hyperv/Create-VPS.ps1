@@ -102,10 +102,9 @@ try {
 
     # 5. Hardware Configuration
     Set-VMProcessor -VMName $VMName -Count $CPUCount
-    $TargetMaxBytes = [int64]$RAMMB * 1MB
-    $StartupBytes = [Math]::Min([int64]2048 * 1MB, $TargetMaxBytes)
-    $MinBytes = [Math]::Min([int64]512 * 1MB, $TargetMaxBytes)
-    Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $true -StartupBytes $StartupBytes -MinimumBytes $MinBytes -MaximumBytes $TargetMaxBytes -Buffer 20
+    $TargetBytes = [int64]$RAMMB * 1MB
+    Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false -StartupBytes $TargetBytes
+    Write-Output "[HARDWARE] Configured $CPUCount vCPUs and $([math]::Round($RAMMB / 1024, 1)) GB Dedicated Static RAM (Dynamic Memory Disabled)."
 
     # 6. Firmware & Secure Boot Configuration
     # Disable Secure Boot for Linux / ISO to prevent "unsigned image hash not allowed" boot failures

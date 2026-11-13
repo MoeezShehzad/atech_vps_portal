@@ -509,10 +509,21 @@ export async function deployVM(req, res) {
       )
     );
 
-    const adminUsername = (username && username.trim() && username.toLowerCase() !== 'ubuntu')
+    const osNameLower = (image?.name || '').toLowerCase();
+    let defaultOsUser = 'ubuntu';
+    if (isWindows) {
+      defaultOsUser = 'user';
+    } else if (osNameLower.includes('alma') || osNameLower.includes('centos') || osNameLower.includes('rhel') || osNameLower.includes('rocky')) {
+      defaultOsUser = 'admin';
+    } else if (osNameLower.includes('debian')) {
+      defaultOsUser = 'user';
+    }
+
+    const adminUsername = (username && username.trim())
       ? (isWindows ? (username.toLowerCase() === 'administrator' ? 'user' : username.trim()) : username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
-      : (isWindows ? 'user' : 'ubuntu');
-    const effectiveAdminPassword = isWindows ? (password && password.trim() ? password.trim() : '') : (password && password.trim() ? password.trim() : 'root');
+      : defaultOsUser;
+
+    const effectiveAdminPassword = (password && password.trim()) ? password.trim() : (isWindows ? '' : 'root');
 
     // Get an active HyperV host
     let host = await prisma.hyperVHost.findFirst({

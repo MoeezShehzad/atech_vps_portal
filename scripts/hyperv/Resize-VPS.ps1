@@ -30,11 +30,11 @@ try {
         Write-Output "[SPECS] Setting RAM to $RAMMB MB"
         # If dynamic memory disabled, changing memory may require stopping VM if hot-add is unsupported
         try {
-            Set-VMMemory -VMName $VMName -StartupBytes ([int64]$RAMMB * 1MB)
+            Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false -StartupBytes ([int64]$RAMMB * 1MB)
         } catch {
             Write-Output "[SPECS] Memory adjustment requires brief restart; stopping VM..."
             Stop-VM -Name $VMName -Force
-            Set-VMMemory -VMName $VMName -StartupBytes ([int64]$RAMMB * 1MB)
+            Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false -StartupBytes ([int64]$RAMMB * 1MB)
             $RequiresRestart = $true
         }
     }

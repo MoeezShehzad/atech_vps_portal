@@ -316,7 +316,13 @@ export default function Checkout() {
                 customCpu: orderData.plan?.cpuCores,
                 customRam: orderData.plan?.ramGb,
                 customStorage: orderData.plan?.storageGb,
-                username: orderData.adminUsername || 'ubuntu',
+                username: orderData.adminUsername || (() => {
+                  const osN = (orderData.os?.name || '').toLowerCase();
+                  if (osN.includes('windows')) return 'user';
+                  if (osN.includes('alma') || osN.includes('centos') || osN.includes('rhel') || osN.includes('rocky')) return 'admin';
+                  if (osN.includes('debian')) return 'user';
+                  return 'ubuntu';
+                })(),
                 password: orderData.rootPassword || 'root',
                 authMethod: 'password',
                 enableBackups: orderData.addons?.some((a: any) => a.name?.toLowerCase().includes('backup')),
