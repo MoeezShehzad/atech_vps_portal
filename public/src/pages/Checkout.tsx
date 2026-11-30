@@ -12,7 +12,14 @@ import {
 } from '@stripe/react-stripe-js';
 import { useAuth } from '../context/AuthContext';
 import { apiCall } from '../services/api';
-import { ModernFloatingInput } from '../components/ModernFormControls';
+import {
+  ModernFloatingInput,
+  ModernCountrySelect,
+  ModernStateSelect,
+  ModernCitySelect,
+  type CountryOption,
+  type GeoItem,
+} from '../components/ModernFormControls';
 
 const STRIPE_ELEMENT_OPTIONS = {
   style: {
@@ -141,11 +148,93 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
     confirmPassword: '',
     address: '',
     city: '',
+    state: '',
     zip: '',
     country: 'United States',
     termsAccepted: false,
   });
   const [showGuestPassword, setShowGuestPassword] = useState(false);
+
+  // Live Geo Dropdowns (Country / State / City) matching AccountSettings
+  const [countriesList, setCountriesList] = useState<CountryOption[]>([]);
+  const [loadingCountries, setLoadingCountries] = useState(true);
+  const [selectedCountryCode, setSelectedCountryCode] = useState('US');
+  const [provincesList, setProvincesList] = useState<GeoItem[]>([]);
+  const [loadingProvinces, setLoadingProvinces] = useState(false);
+  const [citiesList, setCitiesList] = useState<GeoItem[]>([]);
+  const [loadingCities, setLoadingCities] = useState(false);
+
+  const fetchProvinces = async (countryCode: string) => {
+    if (!countryCode) return;
+    setLoadingProvinces(true);
+    try {
+      const res = await apiCall(`/geo/provinces?countryCode=${encodeURIComponent(countryCode)}`);
+      if (res && res.provinces) {
+        setProvincesList(res.provinces);
+      } else {
+        setProvincesList([]);
+      }
+    } catch {
+      setProvincesList([]);
+    } finally {
+      setLoadingProvinces(false);
+    }
+  };
+
+  const fetchCities = async (provinceId: string | number, countryCode?: string, stateCode?: string) => {
+    if (!provinceId) return;
+    setLoadingCities(true);
+    try {
+      const qs = new URLSearchParams({ provinceId: String(provinceId) });
+      if (countryCode) qs.set('countryCode', countryCode);
+      if (stateCode) qs.set('stateCode', stateCode);
+      const res = await apiCall(`/geo/cities?${qs.toString()}`);
+      if (res && res.cities) {
+        setCitiesList(res.cities);
+      } else {
+        setCitiesList([]);
+      }
+    } catch {
+      setCitiesList([]);
+    } finally {
+      setLoadingCities(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    setLoadingCountries(true);
+    apiCall('/geo/countries')
+      .then((res) => {
+        if (!active) return;
+        if (res && res.countries) {
+          setCountriesList(res.countries);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingCountries(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (countriesList.length > 0 && customerInfo.country) {
+      const match = countriesList.find(
+        (c) =>
+          c.name.toLowerCase() === customerInfo.country.toLowerCase() ||
+          c.code.toLowerCase() === customerInfo.country.toLowerCase()
+      );
+      if (match) {
+        setSelectedCountryCode(match.code);
+        fetchProvinces(match.code);
+      } else {
+        fetchProvinces(selectedCountryCode || 'US');
+      }
+    }
+  }, [customerInfo.country, countriesList.length]);
 
   // Pre-fill fields whenever the authenticated user is loaded
   useEffect(() => {
@@ -160,6 +249,7 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
         phone: u.phone || '',
         address: u.address || '',
         city: u.city || '',
+        state: u.state || '',
         zip: u.postalCode || '',
         country: u.country || 'United States',
       }));
@@ -475,6 +565,7 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
             phone: customerInfo.phone.trim(),
             address: customerInfo.address.trim(),
             city: customerInfo.city.trim(),
+            state: customerInfo.state.trim() || undefined,
             postalCode: customerInfo.zip.trim(),
             country: customerInfo.country || 'United States',
             accountType: 'individual',
@@ -528,6 +619,7 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
           body: JSON.stringify({
             address: customerInfo.address,
             city: customerInfo.city,
+            state: customerInfo.state,
             postalCode: customerInfo.zip,
             country: customerInfo.country,
             phone: customerInfo.phone,
@@ -880,38 +972,82 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                         placeholder="+1 (555) 000-0000"
                       />
 
-                      <ModernFloatingInput
-                        label="City"
-                        required
-                        value={customerInfo.city}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, city: e.target.value })}
-                        icon={<MapPin className="w-4 h-4" />}
-                        error={errors.city}
-                        placeholder="e.g. New York, London, Peshawar"
-                      />
+                      <div className="sm:col-span-2 pt-3 border-t border-slate-100">
+                        <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5 mb-3">
+                          <MapPin className="w-3.5 h-3.5 text-slate-500" /> Location Details
+                        </h4>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <ModernCountrySelect
+                            label="Country / Region"
+                            countries={countriesList}
+                            selectedCode={selectedCountryCode}
+                            loading={loadingCountries}
+                            onSelect={(c) => {
+                              setSelectedCountryCode(c.code);
+                              setCustomerInfo((prev) => ({ ...prev, country: c.name, state: '', city: '' }));
+                              setCitiesList([]);
+                              fetchProvinces(c.code);
+                            }}
+                          />
 
-                      <div className="sm:col-span-2">
-                        <ModernFloatingInput
-                          label="Street Address"
-                          required
-                          value={customerInfo.address}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, address: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.address}
-                          placeholder="123 Cloud Avenue, Suite 400"
-                        />
-                      </div>
+                          <ModernStateSelect
+                            label="State / Province"
+                            states={provincesList}
+                            selectedState={customerInfo.state}
+                            loading={loadingProvinces}
+                            placeholder="Select State / Province..."
+                            onSelect={(name, obj) => {
+                              setCustomerInfo((prev) => ({ ...prev, state: name, city: '' }));
+                              setCitiesList([]);
+                              if (obj?.id) {
+                                fetchCities(obj.id, obj.countryCode || selectedCountryCode, obj.code);
+                              }
+                            }}
+                          />
 
-                      <div className="sm:col-span-2">
-                        <ModernFloatingInput
-                          label="Postal / ZIP Code"
-                          required
-                          value={customerInfo.zip}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, zip: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.zip}
-                          placeholder="e.g. 10001 or 25000"
-                        />
+                          <div>
+                            <ModernCitySelect
+                              label="City *"
+                              cities={citiesList}
+                              selectedCity={customerInfo.city}
+                              loading={loadingCities}
+                              placeholder="Select or enter city..."
+                              onSelect={(name) => {
+                                setCustomerInfo((prev) => ({ ...prev, city: name }));
+                                clearFieldError('city');
+                              }}
+                            />
+                            {errors.city && <p className="text-red-500 text-[10px] font-bold mt-1">{errors.city}</p>}
+                          </div>
+
+                          <ModernFloatingInput
+                            label="Postal / ZIP Code"
+                            required
+                            value={customerInfo.zip}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, zip: e.target.value });
+                              clearFieldError('zip');
+                            }}
+                            icon={<MapPin className="w-4 h-4" />}
+                            error={errors.zip}
+                            placeholder="e.g. 10001 or 25000"
+                          />
+
+                          <div className="sm:col-span-2">
+                            <ModernFloatingInput
+                              label="Street Address"
+                              required
+                              value={customerInfo.address}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, address: e.target.value });
+                                clearFieldError('address');
+                              }}
+                              icon={<MapPin className="w-4 h-4" />}
+                              error={errors.address}
+                              placeholder="123 Cloud Avenue, Suite 400"
+                            />
+                          </div>
+                        </div>
                       </div>
                     </div>
 
@@ -1257,49 +1393,82 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                             placeholder="••••••••••••"
                           />
 
-                          <div className="pt-2 border-t border-slate-100">
-                            <ModernFloatingInput
-                              label="City"
-                              required
-                              value={customerInfo.city}
-                              onChange={(e) => {
-                                setCustomerInfo({ ...customerInfo, city: e.target.value });
-                                clearFieldError('city');
-                              }}
-                              icon={<MapPin className="w-4 h-4" />}
-                              error={errors.city}
-                              placeholder="Chicago"
-                            />
-                          </div>
+                          <div className="sm:col-span-2 pt-3 border-t border-slate-100">
+                            <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5 mb-3">
+                              <MapPin className="w-3.5 h-3.5 text-slate-500" /> Location Details
+                            </h4>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              <ModernCountrySelect
+                                label="Country / Region"
+                                countries={countriesList}
+                                selectedCode={selectedCountryCode}
+                                loading={loadingCountries}
+                                onSelect={(c) => {
+                                  setSelectedCountryCode(c.code);
+                                  setCustomerInfo((prev) => ({ ...prev, country: c.name, state: '', city: '' }));
+                                  setCitiesList([]);
+                                  fetchProvinces(c.code);
+                                }}
+                              />
 
-                          <div className="pt-2 border-t border-slate-100">
-                            <ModernFloatingInput
-                              label="Postal / ZIP Code"
-                              required
-                              value={customerInfo.zip}
-                              onChange={(e) => {
-                                setCustomerInfo({ ...customerInfo, zip: e.target.value });
-                                clearFieldError('zip');
-                              }}
-                              icon={<MapPin className="w-4 h-4" />}
-                              error={errors.zip}
-                              placeholder="60007"
-                            />
-                          </div>
+                              <ModernStateSelect
+                                label="State / Province"
+                                states={provincesList}
+                                selectedState={customerInfo.state}
+                                loading={loadingProvinces}
+                                placeholder="Select State / Province..."
+                                onSelect={(name, obj) => {
+                                  setCustomerInfo((prev) => ({ ...prev, state: name, city: '' }));
+                                  setCitiesList([]);
+                                  if (obj?.id) {
+                                    fetchCities(obj.id, obj.countryCode || selectedCountryCode, obj.code);
+                                  }
+                                }}
+                              />
 
-                          <div className="sm:col-span-2">
-                            <ModernFloatingInput
-                              label="Street Address"
-                              required
-                              value={customerInfo.address}
-                              onChange={(e) => {
-                                setCustomerInfo({ ...customerInfo, address: e.target.value });
-                                clearFieldError('address');
-                              }}
-                              icon={<MapPin className="w-4 h-4" />}
-                              error={errors.address}
-                              placeholder="123 Main St, Suite 100"
-                            />
+                              <div>
+                                <ModernCitySelect
+                                  label="City *"
+                                  cities={citiesList}
+                                  selectedCity={customerInfo.city}
+                                  loading={loadingCities}
+                                  placeholder="Select or enter city..."
+                                  onSelect={(name) => {
+                                    setCustomerInfo((prev) => ({ ...prev, city: name }));
+                                    clearFieldError('city');
+                                  }}
+                                />
+                                {errors.city && <p className="text-red-500 text-[10px] font-bold mt-1">{errors.city}</p>}
+                              </div>
+
+                              <ModernFloatingInput
+                                label="Postal / ZIP Code"
+                                required
+                                value={customerInfo.zip}
+                                onChange={(e) => {
+                                  setCustomerInfo({ ...customerInfo, zip: e.target.value });
+                                  clearFieldError('zip');
+                                }}
+                                icon={<MapPin className="w-4 h-4" />}
+                                error={errors.zip}
+                                placeholder="60007"
+                              />
+
+                              <div className="sm:col-span-2">
+                                <ModernFloatingInput
+                                  label="Street Address"
+                                  required
+                                  value={customerInfo.address}
+                                  onChange={(e) => {
+                                    setCustomerInfo({ ...customerInfo, address: e.target.value });
+                                    clearFieldError('address');
+                                  }}
+                                  icon={<MapPin className="w-4 h-4" />}
+                                  error={errors.address}
+                                  placeholder="123 Main St, Suite 100"
+                                />
+                              </div>
+                            </div>
                           </div>
 
                           <div className="sm:col-span-2 pt-2">
