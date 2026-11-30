@@ -1,5 +1,6 @@
 import express from 'express';
 import { 
+  checkEmailAvailability,
   register, 
   login, 
   getProfile, 
@@ -22,6 +23,7 @@ import { authenticateToken } from '../middleware/authMiddleware.js';
 const router = express.Router();
 
 // --- PUBLIC AUTHENTICATION ROUTES ---
+router.post('/check-email', checkEmailAvailability);
 router.post('/register', register);
 router.post('/login', login);
 router.post('/resend-verification', resendVerificationHandler);

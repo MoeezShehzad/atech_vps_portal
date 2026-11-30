@@ -296,6 +296,36 @@ export const googleAuthCallback = async (req, res) => {
   }
 };
 
+// --- CHECK EMAIL AVAILABILITY (For Checkout Guest vs Existing User Detection) ---
+export const checkEmailAvailability = async (req, res) => {
+  try {
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawEmail)) {
+      return res.status(400).json({ exists: false, valid: false, error: 'Please enter a valid email address.' });
+    }
+
+    const existingUser = await prisma.user.findUnique({
+      where: { email: rawEmail },
+      select: { userId: true, provider: true, emailVerified: true, isActive: true },
+    });
+
+    if (!existingUser) {
+      return res.json({ exists: false, valid: true });
+    }
+
+    return res.json({
+      exists: true,
+      valid: true,
+      provider: existingUser.provider || 'LOCAL',
+      emailVerified: Boolean(existingUser.emailVerified),
+      isActive: Boolean(existingUser.isActive),
+    });
+  } catch (err) {
+    console.error('[checkEmailAvailability Error]:', err.message);
+    return res.status(500).json({ exists: false, error: 'Unable to verify email right now.' });
+  }
+};
+
 // --- REGISTER USER (WITH OPTIONAL 30-DAY TRIAL & EMAIL VERIFICATION) ---
 export const register = async (req, res) => {
   const {

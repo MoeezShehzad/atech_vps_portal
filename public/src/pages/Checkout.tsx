@@ -85,7 +85,7 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
   const elements = useElements();
 
   // 1. Connect real AuthContext state
-  const { user, isAuthenticated, loading } = useAuth();
+  const { user, isAuthenticated, loading, login } = useAuth();
 
   // Retrieve incoming server configuration or fallback defaults
   const orderData = location.state?.configurationOrder || {
@@ -112,6 +112,24 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
   // State Management
   const [currentStep, setCurrentStep] = useState<StepId>('details');
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
+  const [guestAuthMode, setGuestAuthMode] = useState<'register' | 'existing_login' | 'verify_otp'>('register');
+  const [existingAccountInfo, setExistingAccountInfo] = useState<{ email: string; provider?: string; emailVerified?: boolean } | null>(null);
+  const [inlineLoginPassword, setInlineLoginPassword] = useState('');
+  const [inlineOtpCode, setInlineOtpCode] = useState('');
+  const [inlineOtpSessionToken, setInlineOtpSessionToken] = useState<string | null>(null);
+  const [isCheckingEmail, setIsCheckingEmail] = useState(false);
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+  const [authStepError, setAuthStepError] = useState('');
+  const [authStepInfo, setAuthStepInfo] = useState('');
+
+  const clearFieldError = (field: string) => {
+    setErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   // Form state for logged-in or guest users
   const [customerInfo, setCustomerInfo] = useState({
@@ -227,6 +245,138 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
     setBankDetails((prev) => ({ ...prev, sortCode: clean }));
   };
 
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const PASSWORD_COMPLEXITY_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>_+\-=[\]\\/]).{8,}$/;
+
+  const handleCheckEmailExists = async (rawEmail?: string): Promise<boolean> => {
+    if (isAuthenticated) return false;
+    const normalized = (rawEmail ?? customerInfo.email).trim().toLowerCase();
+    if (!normalized || !EMAIL_REGEX.test(normalized)) return false;
+
+    setIsCheckingEmail(true);
+    try {
+      const res = await apiCall('/auth/check-email', {
+        method: 'POST',
+        body: JSON.stringify({ email: normalized }),
+      });
+      if (res?.exists) {
+        setExistingAccountInfo({
+          email: normalized,
+          provider: res.provider || 'LOCAL',
+          emailVerified: res.emailVerified,
+        });
+        setGuestAuthMode('existing_login');
+        setAuthStepError('');
+        setAuthStepInfo('');
+        clearFieldError('email');
+        return true;
+      }
+      if (guestAuthMode === 'existing_login') {
+        setExistingAccountInfo(null);
+        setGuestAuthMode('register');
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      setIsCheckingEmail(false);
+    }
+  };
+
+  const handleInlineLogin = async () => {
+    const emailToUse = (existingAccountInfo?.email || customerInfo.email).trim().toLowerCase();
+    if (!inlineLoginPassword) {
+      setAuthStepError('Please enter your account password to sign in.');
+      return;
+    }
+
+    setIsSubmittingAuth(true);
+    setAuthStepError('');
+    try {
+      const res = await apiCall('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: emailToUse, password: inlineLoginPassword }),
+      });
+      if (!res?.accessToken || !res?.user) {
+        throw new Error(res?.error || 'Unable to sign in. Please check your password.');
+      }
+      login(res.accessToken, res.user);
+      setInlineLoginPassword('');
+      setGuestAuthMode('register');
+      setExistingAccountInfo(null);
+
+      // If the user's profile already has billing address (or they already typed it), proceed to Step 2
+      const hasAddress = Boolean((res.user.address || customerInfo.address).trim());
+      const hasCity = Boolean((res.user.city || customerInfo.city).trim());
+      const hasZip = Boolean((res.user.postalCode || customerInfo.zip).trim());
+      if (hasAddress && hasCity && hasZip) {
+        setCurrentStep('review');
+      } else {
+        setAuthStepInfo('Signed in! Please confirm your billing address below to continue.');
+      }
+    } catch (err: any) {
+      setAuthStepError(err.message || 'Invalid email or password.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const handleInlineVerifyOtp = async () => {
+    const cleanOtp = inlineOtpCode.replace(/\D/g, '').trim();
+    if (cleanOtp.length !== 6) {
+      setAuthStepError('Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+
+    setIsSubmittingAuth(true);
+    setAuthStepError('');
+    try {
+      const res = await apiCall('/auth/verify-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: customerInfo.email.trim().toLowerCase(),
+          otp: cleanOtp,
+          purpose: 'VERIFY_EMAIL',
+          sessionToken: inlineOtpSessionToken,
+        }),
+      });
+      if (!res?.accessToken || !res?.user) {
+        throw new Error(res?.error || 'Verification failed. Please check the code and try again.');
+      }
+      login(res.accessToken, res.user);
+      setGuestAuthMode('register');
+      setInlineOtpCode('');
+      setAuthStepInfo('');
+      setCurrentStep('review');
+    } catch (err: any) {
+      setAuthStepError(err.message || 'Invalid or expired verification code.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const handleResendInlineOtp = async () => {
+    setIsSubmittingAuth(true);
+    setAuthStepError('');
+    try {
+      const res = await apiCall('/auth/send-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: customerInfo.email.trim().toLowerCase(),
+          purpose: 'VERIFY_EMAIL',
+        }),
+      });
+      if (res?.sessionToken) {
+        setInlineOtpSessionToken(res.sessionToken);
+      }
+      setAuthStepInfo('A new 6-digit verification code has been sent to your email.');
+    } catch (err: any) {
+      setAuthStepError(err.message || 'Failed to resend verification code.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
   // FORM VALIDATION GUARD
   const validateStep = (): boolean => {
     const newErrors: { [key: string]: string } = {};
@@ -239,9 +389,18 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
       } else {
         if (!customerInfo.firstName.trim()) newErrors.firstName = 'First name is required';
         if (!customerInfo.lastName.trim()) newErrors.lastName = 'Last name is required';
-        if (!customerInfo.email.trim()) newErrors.email = 'Email address is required';
+        const trimmedEmail = customerInfo.email.trim();
+        if (!trimmedEmail) newErrors.email = 'Email address is required';
+        else if (!EMAIL_REGEX.test(trimmedEmail)) newErrors.email = 'Enter a valid email address (e.g. name@company.com)';
+
+        const phoneDigits = customerInfo.phone.replace(/\D/g, '');
         if (!customerInfo.phone.trim()) newErrors.phone = 'Phone number is required';
+        else if (phoneDigits.length < 7 || phoneDigits.length > 15) newErrors.phone = 'Enter a valid phone number (7–15 digits)';
+
         if (!customerInfo.password) newErrors.password = 'Password is required';
+        else if (!PASSWORD_COMPLEXITY_REGEX.test(customerInfo.password)) {
+          newErrors.password = 'Min 8 chars with uppercase, lowercase, number & special character';
+        }
         if (customerInfo.password !== customerInfo.confirmPassword) {
           newErrors.confirmPassword = 'Passwords do not match';
         }
@@ -280,7 +439,87 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
   };
 
   const nextStep = async () => {
+    if (currentStep === 'details' && !isAuthenticated) {
+      if (guestAuthMode === 'existing_login') {
+        await handleInlineLogin();
+        return;
+      }
+      if (guestAuthMode === 'verify_otp') {
+        await handleInlineVerifyOtp();
+        return;
+      }
+    }
+
     if (!validateStep()) return;
+
+    if (currentStep === 'details' && !isAuthenticated) {
+      setIsSubmittingAuth(true);
+      setAuthStepError('');
+      setAuthStepInfo('');
+      try {
+        const normalizedEmail = customerInfo.email.trim().toLowerCase();
+
+        // 1. Check if email is already registered so we never try to create a duplicate account
+        const alreadyExists = await handleCheckEmailExists(normalizedEmail);
+        if (alreadyExists) {
+          return;
+        }
+
+        // 2. Actually create the customer account in the database
+        const regRes = await apiCall('/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            fullName: `${customerInfo.firstName.trim()} ${customerInfo.lastName.trim()}`.trim(),
+            email: normalizedEmail,
+            password: customerInfo.password,
+            phone: customerInfo.phone.trim(),
+            address: customerInfo.address.trim(),
+            city: customerInfo.city.trim(),
+            postalCode: customerInfo.zip.trim(),
+            country: customerInfo.country || 'United States',
+            accountType: 'individual',
+          }),
+        });
+
+        if (regRes?.accessToken && regRes?.user) {
+          login(regRes.accessToken, regRes.user);
+          setCurrentStep('review');
+          return;
+        }
+
+        if (regRes?.requiresOtp) {
+          setInlineOtpSessionToken(regRes.sessionToken || null);
+          setGuestAuthMode('verify_otp');
+          setAuthStepInfo(`Account created! Enter the 6-digit verification code we just emailed to ${normalizedEmail} to continue to payment.`);
+          return;
+        }
+
+        // Auto-verified fallback (e.g. mail offline) -> sign in immediately
+        const loginRes = await apiCall('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email: normalizedEmail, password: customerInfo.password }),
+        });
+        if (loginRes?.accessToken && loginRes?.user) {
+          login(loginRes.accessToken, loginRes.user);
+          setCurrentStep('review');
+          return;
+        }
+
+        throw new Error('Account created, but automatic sign-in failed. Please sign in to continue.');
+      } catch (err: any) {
+        const msg = String(err?.message || 'Account creation failed. Please review your details.');
+        if (msg.toLowerCase().includes('already exists') || msg.toLowerCase().includes('already registered')) {
+          setExistingAccountInfo({ email: customerInfo.email.trim().toLowerCase(), provider: 'LOCAL' });
+          setGuestAuthMode('existing_login');
+          setAuthStepError('');
+        } else {
+          setAuthStepError(msg);
+        }
+        return;
+      } finally {
+        setIsSubmittingAuth(false);
+      }
+    }
 
     if (currentStep === 'details' && isAuthenticated) {
       try {
@@ -694,155 +933,416 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                   <div className="space-y-6">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-4">
                       <div>
-                        <h2 className="text-xl font-extrabold text-slate-950 tracking-tight">1. Create Account & Billing Details</h2>
-                        <p className="text-xs text-slate-500 mt-1">Set up your credentials to manage your server dashboard after payment.</p>
+                        <h2 className="text-xl font-extrabold text-slate-950 tracking-tight">
+                          {guestAuthMode === 'existing_login'
+                            ? '1. Sign In to Your Existing Account'
+                            : guestAuthMode === 'verify_otp'
+                            ? '1. Verify Your Email Address'
+                            : '1. Create Account & Billing Details'}
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {guestAuthMode === 'existing_login'
+                            ? 'This email is already registered on ATC Cloud. Sign in below to continue checkout without losing your cart.'
+                            : guestAuthMode === 'verify_otp'
+                            ? 'Enter the 6-digit verification code sent to your inbox to activate your account and proceed to review.'
+                            : 'Set up your credentials to manage your server dashboard after payment.'}
+                        </p>
                       </div>
-                      <button
-                        onClick={() => navigate('/login?redirect=/checkout', { state: { returnTo: '/checkout', configurationOrder: orderData } })}
-                        className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors self-start sm:self-auto"
-                      >
-                        Already have an account? Log in
-                      </button>
+                      {guestAuthMode === 'register' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExistingAccountInfo({ email: customerInfo.email.trim().toLowerCase(), provider: 'LOCAL' });
+                            setGuestAuthMode('existing_login');
+                            setAuthStepError('');
+                            setAuthStepInfo('');
+                          }}
+                          className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors self-start sm:self-auto cursor-pointer"
+                        >
+                          Already have an account? Log in
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGuestAuthMode('register');
+                            setExistingAccountInfo(null);
+                            setAuthStepError('');
+                            setAuthStepInfo('');
+                          }}
+                          className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors self-start sm:self-auto cursor-pointer"
+                        >
+                          Use a different email
+                        </button>
+                      )}
                     </div>
 
-                    {/* Account Setup Fields */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-1">
-                      <ModernFloatingInput
-                        label="First Name"
-                        required
-                        value={customerInfo.firstName}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, firstName: e.target.value })}
-                        icon={<User className="w-4 h-4" />}
-                        error={errors.firstName}
-                        placeholder="Alex"
-                      />
+                    {authStepError && (
+                      <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                        {authStepError}
+                      </div>
+                    )}
 
-                      <ModernFloatingInput
-                        label="Last Name"
-                        required
-                        value={customerInfo.lastName}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, lastName: e.target.value })}
-                        icon={<User className="w-4 h-4" />}
-                        error={errors.lastName}
-                        placeholder="Morgan"
-                      />
+                    {authStepInfo && (
+                      <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-medium">
+                        {authStepInfo}
+                      </div>
+                    )}
 
-                      <ModernFloatingInput
-                        label="Email Address (Username)"
-                        type="email"
-                        required
-                        value={customerInfo.email}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, email: e.target.value })}
-                        icon={<Mail className="w-4 h-4" />}
-                        error={errors.email}
-                        placeholder="alex.morgan@company.com"
-                      />
+                    {guestAuthMode === 'existing_login' ? (
+                      <div className="space-y-4">
+                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+                          <p className="font-bold">Account already registered</p>
+                          <p className="mt-1">
+                            An ATC Cloud account already exists for <strong>{existingAccountInfo?.email || customerInfo.email}</strong>. You don&apos;t need to create a new account — sign in below and your VPS configuration will stay right here.
+                          </p>
+                        </div>
 
-                      <ModernFloatingInput
-                        label="Phone Number"
-                        type="tel"
-                        required
-                        value={customerInfo.phone}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, phone: e.target.value })}
-                        icon={<Phone className="w-4 h-4" />}
-                        error={errors.phone}
-                        placeholder="+1 (555) 000-0000"
-                      />
+                        {existingAccountInfo?.provider === 'GOOGLE' ? (
+                          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-3">
+                            <p className="text-slate-700 font-medium">
+                              This account uses <strong>Google Sign-In</strong>. Continue with Google to sign in and return to checkout.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/login?redirect=/checkout', { state: { returnTo: '/checkout', configurationOrder: orderData } })}
+                              className="px-5 py-2.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition-all cursor-pointer"
+                            >
+                              Continue to Google Sign-In →
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-4">
+                            <ModernFloatingInput
+                              label="Email Address"
+                              type="email"
+                              required
+                              value={existingAccountInfo?.email || customerInfo.email}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomerInfo({ ...customerInfo, email: val });
+                                setExistingAccountInfo((prev) => ({ ...(prev || {}), email: val }));
+                                setAuthStepError('');
+                              }}
+                              icon={<Mail className="w-4 h-4" />}
+                              placeholder="name@company.com"
+                            />
 
-                      <ModernFloatingInput
-                        label="Create Password"
-                        type={showGuestPassword ? "text" : "password"}
-                        required
-                        value={customerInfo.password}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, password: e.target.value })}
-                        icon={<Lock className="w-4 h-4" />}
-                        rightElement={
+                            <ModernFloatingInput
+                              label="Account Password"
+                              type={showGuestPassword ? 'text' : 'password'}
+                              required
+                              value={inlineLoginPassword}
+                              onChange={(e) => {
+                                setInlineLoginPassword(e.target.value);
+                                setAuthStepError('');
+                              }}
+                              icon={<Lock className="w-4 h-4" />}
+                              rightElement={
+                                <button
+                                  type="button"
+                                  onClick={() => setShowGuestPassword(!showGuestPassword)}
+                                  className="text-slate-400 hover:text-slate-600 focus:outline-none"
+                                >
+                                  {showGuestPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              }
+                              placeholder="Enter your password"
+                            />
+
+                            <div className="flex items-center justify-between text-[11px]">
+                              <a href="/forgot-password" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline font-semibold">
+                                Forgot password?
+                              </a>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="pt-6 flex justify-between items-center border-t border-slate-100">
+                          <button type="button" onClick={prevStep} className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors">
+                            ← Back to Configuration
+                          </button>
+                          {existingAccountInfo?.provider !== 'GOOGLE' && (
+                            <button
+                              type="button"
+                              onClick={handleInlineLogin}
+                              disabled={isSubmittingAuth}
+                              className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                            >
+                              {isSubmittingAuth ? (
+                                <>
+                                  <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                  <span>Signing In...</span>
+                                </>
+                              ) : (
+                                <span>Sign In &amp; Continue</span>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : guestAuthMode === 'verify_otp' ? (
+                      <div className="space-y-4">
+                        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs leading-relaxed">
+                          <p className="font-bold">Verification code sent!</p>
+                          <p className="mt-1">
+                            We sent a 6-digit security code to <strong>{customerInfo.email.trim().toLowerCase()}</strong>. Enter it below to verify your account and proceed to Order Review.
+                          </p>
+                        </div>
+
+                        <ModernFloatingInput
+                          label="6-Digit Verification Code"
+                          required
+                          value={inlineOtpCode}
+                          onChange={(e) => {
+                            setInlineOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                            setAuthStepError('');
+                          }}
+                          maxLength={6}
+                          icon={<Lock className="w-4 h-4" />}
+                          placeholder="123456"
+                          className="font-mono tracking-[0.35em] text-center"
+                        />
+
+                        <div className="flex items-center justify-between text-xs">
                           <button
                             type="button"
-                            onClick={() => setShowGuestPassword(!showGuestPassword)}
-                            className="text-slate-400 hover:text-slate-600 focus:outline-none"
+                            onClick={handleResendInlineOtp}
+                            disabled={isSubmittingAuth}
+                            className="text-blue-600 hover:underline font-semibold disabled:opacity-50 cursor-pointer"
                           >
-                            {showGuestPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            Didn&apos;t receive a code? Resend code
                           </button>
-                        }
-                        error={errors.password}
-                        placeholder="••••••••••••"
-                      />
+                        </div>
 
-                      <ModernFloatingInput
-                        label="Confirm Password"
-                        type={showGuestPassword ? "text" : "password"}
-                        required
-                        value={customerInfo.confirmPassword}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, confirmPassword: e.target.value })}
-                        icon={<Lock className="w-4 h-4" />}
-                        error={errors.confirmPassword}
-                        placeholder="••••••••••••"
-                      />
-
-                      <div className="pt-2 border-t border-slate-100">
-                        <ModernFloatingInput
-                          label="City"
-                          required
-                          value={customerInfo.city}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, city: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.city}
-                          placeholder="Chicago"
-                        />
+                        <div className="pt-6 flex justify-between items-center border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGuestAuthMode('register');
+                              setAuthStepError('');
+                            }}
+                            className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors"
+                          >
+                            ← Back to Details
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleInlineVerifyOtp}
+                            disabled={isSubmittingAuth || inlineOtpCode.length !== 6}
+                            className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                          >
+                            {isSubmittingAuth ? (
+                              <>
+                                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                <span>Verifying...</span>
+                              </>
+                            ) : (
+                              <span>Verify &amp; Continue to Order Review</span>
+                            )}
+                          </button>
+                        </div>
                       </div>
-
-                      <div className="pt-2 border-t border-slate-100">
-                        <ModernFloatingInput
-                          label="Postal / ZIP Code"
-                          required
-                          value={customerInfo.zip}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, zip: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.zip}
-                          placeholder="60007"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <ModernFloatingInput
-                          label="Street Address"
-                          required
-                          value={customerInfo.address}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, address: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.address}
-                          placeholder="123 Main St, Suite 100"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2 pt-2">
-                        <label className="flex items-center gap-2 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={customerInfo.termsAccepted}
-                            onChange={(e) => setCustomerInfo({ ...customerInfo, termsAccepted: e.target.checked })}
-                            className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
+                    ) : (
+                      <>
+                        {/* Account Setup Fields */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-1">
+                          <ModernFloatingInput
+                            label="First Name"
+                            required
+                            value={customerInfo.firstName}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, firstName: e.target.value });
+                              clearFieldError('firstName');
+                            }}
+                            icon={<User className="w-4 h-4" />}
+                            error={errors.firstName}
+                            placeholder="Alex"
                           />
-                          <span className="text-slate-600 text-xs font-medium">
-                            I agree to the <a href="/Terms&Conditions" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Terms and Conditions</a>, <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Privacy Policy</a>, and <a href="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Refund Policy</a>
-                          </span>
-                        </label>
-                        {errors.termsAccepted && <p className="text-red-500 text-[10px] font-bold mt-1">{errors.termsAccepted}</p>}
-                      </div>
-                    </div>
 
-                    <div className="pt-6 flex justify-between items-center border-t border-slate-100">
-                      <button onClick={prevStep} className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors">
-                        ← Back to Configuration
-                      </button>
-                      <button
-                        onClick={nextStep}
-                        className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all"
-                      >
-                        Continue to Order Review
-                      </button>
-                    </div>
+                          <ModernFloatingInput
+                            label="Last Name"
+                            required
+                            value={customerInfo.lastName}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, lastName: e.target.value });
+                              clearFieldError('lastName');
+                            }}
+                            icon={<User className="w-4 h-4" />}
+                            error={errors.lastName}
+                            placeholder="Morgan"
+                          />
+
+                          <div
+                            onBlur={() => {
+                              if (customerInfo.email.trim() && EMAIL_REGEX.test(customerInfo.email.trim())) {
+                                handleCheckEmailExists(customerInfo.email);
+                              }
+                            }}
+                          >
+                            <ModernFloatingInput
+                              label="Email Address (Username)"
+                              type="email"
+                              required
+                              value={customerInfo.email}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, email: e.target.value });
+                                clearFieldError('email');
+                                setAuthStepError('');
+                              }}
+                              icon={<Mail className="w-4 h-4" />}
+                              error={errors.email}
+                              placeholder="alex.morgan@company.com"
+                            />
+                            {isCheckingEmail && (
+                              <p className="text-[10px] text-slate-400 font-medium mt-1">Checking email availability...</p>
+                            )}
+                          </div>
+
+                          <ModernFloatingInput
+                            label="Phone Number"
+                            type="tel"
+                            required
+                            value={customerInfo.phone}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, phone: e.target.value });
+                              clearFieldError('phone');
+                            }}
+                            icon={<Phone className="w-4 h-4" />}
+                            error={errors.phone}
+                            placeholder="+1 (555) 000-0000"
+                          />
+
+                          <div>
+                            <ModernFloatingInput
+                              label="Create Password"
+                              type={showGuestPassword ? "text" : "password"}
+                              required
+                              value={customerInfo.password}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, password: e.target.value });
+                                clearFieldError('password');
+                              }}
+                              icon={<Lock className="w-4 h-4" />}
+                              rightElement={
+                                <button
+                                  type="button"
+                                  onClick={() => setShowGuestPassword(!showGuestPassword)}
+                                  className="text-slate-400 hover:text-slate-600 focus:outline-none"
+                                >
+                                  {showGuestPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              }
+                              error={errors.password}
+                              placeholder="••••••••••••"
+                            />
+                            {!errors.password && (
+                              <p className="text-[10px] text-slate-400 mt-1">
+                                Min 8 chars: uppercase, lowercase, number &amp; special character (e.g. Pass@123)
+                              </p>
+                            )}
+                          </div>
+
+                          <ModernFloatingInput
+                            label="Confirm Password"
+                            type={showGuestPassword ? "text" : "password"}
+                            required
+                            value={customerInfo.confirmPassword}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, confirmPassword: e.target.value });
+                              clearFieldError('confirmPassword');
+                            }}
+                            icon={<Lock className="w-4 h-4" />}
+                            error={errors.confirmPassword}
+                            placeholder="••••••••••••"
+                          />
+
+                          <div className="pt-2 border-t border-slate-100">
+                            <ModernFloatingInput
+                              label="City"
+                              required
+                              value={customerInfo.city}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, city: e.target.value });
+                                clearFieldError('city');
+                              }}
+                              icon={<MapPin className="w-4 h-4" />}
+                              error={errors.city}
+                              placeholder="Chicago"
+                            />
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100">
+                            <ModernFloatingInput
+                              label="Postal / ZIP Code"
+                              required
+                              value={customerInfo.zip}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, zip: e.target.value });
+                                clearFieldError('zip');
+                              }}
+                              icon={<MapPin className="w-4 h-4" />}
+                              error={errors.zip}
+                              placeholder="60007"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <ModernFloatingInput
+                              label="Street Address"
+                              required
+                              value={customerInfo.address}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, address: e.target.value });
+                                clearFieldError('address');
+                              }}
+                              icon={<MapPin className="w-4 h-4" />}
+                              error={errors.address}
+                              placeholder="123 Main St, Suite 100"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2 pt-2">
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={customerInfo.termsAccepted}
+                                onChange={(e) => {
+                                  setCustomerInfo({ ...customerInfo, termsAccepted: e.target.checked });
+                                  clearFieldError('termsAccepted');
+                                }}
+                                className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
+                              />
+                              <span className="text-slate-600 text-xs font-medium">
+                                I agree to the <a href="/Terms&Conditions" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Terms and Conditions</a>, <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Privacy Policy</a>, and <a href="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Refund Policy</a>
+                              </span>
+                            </label>
+                            {errors.termsAccepted && <p className="text-red-500 text-[10px] font-bold mt-1">{errors.termsAccepted}</p>}
+                          </div>
+                        </div>
+
+                        <div className="pt-6 flex justify-between items-center border-t border-slate-100">
+                          <button type="button" onClick={prevStep} className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors">
+                            ← Back to Configuration
+                          </button>
+                          <button
+                            type="button"
+                            onClick={nextStep}
+                            disabled={isSubmittingAuth || isCheckingEmail}
+                            className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                          >
+                            {isSubmittingAuth ? (
+                              <>
+                                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                <span>Creating Account...</span>
+                              </>
+                            ) : (
+                              <span>Continue to Order Review</span>
+                            )}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -1057,7 +1557,10 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                             label="Cardholder Name"
                             required
                             value={cardDetails.name}
-                            onChange={(e) => setCardDetails({ ...cardDetails, name: e.target.value })}
+                            onChange={(e) => {
+                              setCardDetails({ ...cardDetails, name: e.target.value });
+                              clearFieldError('cardName');
+                            }}
                             icon={<User className="w-4 h-4" />}
                             error={errors.cardName}
                             placeholder="e.g. Alex Morgan"
