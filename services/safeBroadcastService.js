@@ -183,7 +183,7 @@ async function saveCampaignToDb(job) {
       INSERT INTO [dbo].[Email_Broadcast_Campaigns]
         (campaign_id, title, message, category, priority, sender_mailbox, target_mode, target_audience, target_country, target_state, specific_user_ids, channels_json, schedule_mode, scheduled_at, duration_days, repeat_cadence, next_run_at, expires_at, total_recipients, sent_count, failed_count, status, created_by, created_at, retain_until)
       VALUES
-        (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, @P10, @P11, @P12, @P13, @P14, @P15, @P16, @P17, @P18, @P19, @P20, @P21, @P22, @P23, SYSUTCDATETIME(), DATEADD(MONTH, ${EMAIL_AUDIT_RETENTION_MONTHS}, SYSUTCDATETIME()))
+        (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, @P10, @P11, @P12, @P13, COALESCE(TRY_CAST(@P14 AS DATETIME2), SYSUTCDATETIME()), @P15, @P16, TRY_CAST(@P17 AS DATETIME2), TRY_CAST(@P18 AS DATETIME2), @P19, @P20, @P21, @P22, @P23, SYSUTCDATETIME(), DATEADD(MONTH, ${EMAIL_AUDIT_RETENTION_MONTHS}, SYSUTCDATETIME()))
       `,
       job.jobId,
       String(job.title).slice(0, 255),
@@ -198,11 +198,11 @@ async function saveCampaignToDb(job) {
       job.specificUserIds?.length ? JSON.stringify(job.specificUserIds) : null,
       JSON.stringify(job.channels || { inApp: true, email: true }),
       String(job.scheduleMode || 'IMMEDIATE').slice(0, 30),
-      new Date(job.scheduledAt),
+      job.scheduledAt ? new Date(job.scheduledAt).toISOString() : null,
       Number(job.durationDays) || 1,
       String(job.repeatCadence || 'ONCE').slice(0, 30),
-      job.nextRunAt ? new Date(job.nextRunAt) : null,
-      job.expiresAt ? new Date(job.expiresAt) : null,
+      job.nextRunAt ? new Date(job.nextRunAt).toISOString() : null,
+      job.expiresAt ? new Date(job.expiresAt).toISOString() : null,
       Number(job.totalRecipients) || 0,
       Number(job.sentCount) || 0,
       Number(job.failedCount) || 0,
@@ -223,15 +223,15 @@ async function updateCampaignInDb(job) {
       SET sent_count = @P1,
           failed_count = @P2,
           status = @P3,
-          next_run_at = @P4,
-          completed_at = @P5
+          next_run_at = TRY_CAST(@P4 AS DATETIME2),
+          completed_at = TRY_CAST(@P5 AS DATETIME2)
       WHERE campaign_id = @P6
       `,
       Number(job.sentCount) || 0,
       Number(job.failedCount) || 0,
       String(job.status || 'COMPLETED').slice(0, 30),
-      job.nextRunAt ? new Date(job.nextRunAt) : null,
-      job.completedAt ? new Date(job.completedAt) : null,
+      job.nextRunAt ? new Date(job.nextRunAt).toISOString() : null,
+      job.completedAt ? new Date(job.completedAt).toISOString() : null,
       job.jobId
     );
   } catch (err) {
