@@ -6,7 +6,6 @@ import {
   MapPin,
   Users,
   Calendar,
-  Clock,
   Search,
   RefreshCw,
   CheckCircle2,
@@ -83,16 +82,40 @@ function formatDateTimeUS(dt?: string | null) {
   if (!dt) return '—';
   const d = new Date(dt);
   if (isNaN(d.getTime())) return String(dt);
-  return new Intl.DateTimeFormat('en-US', {
+  return `${new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Chicago',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hour12: true,
     timeZoneName: 'short',
+  }).format(d)} (US Central)`;
+}
+
+function formatDateOnlyUS(dt?: string | null) {
+  if (!dt) return '—';
+  const d = new Date(dt);
+  if (isNaN(d.getTime())) return String(dt);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
   }).format(d);
+}
+
+function formatAudienceLabel(targetMode?: string | null, targetAudience?: string | null) {
+  const mode = String(targetMode || '').toUpperCase();
+  const aud = String(targetAudience || '').toUpperCase();
+  if (mode === 'SPECIFIC_USERS' || aud === 'SPECIFIC_USERS') return 'Specific Users (Manual Selection)';
+  if (aud === 'ACTIVE_VPS_USERS' || aud === 'VPS_OWNERS') return 'Active VPS Owners Only';
+  if (aud === 'SERVICE_PROVIDERS') return 'Service Providers Only';
+  if (aud === 'UNPAID_INVOICES' || aud === 'UNPAID') return 'Pending Invoices Only';
+  if (aud === 'TRANSACTIONAL' || mode === 'TRANSACTIONAL') return 'Transactional / Automated';
+  return 'All Users';
 }
 
 export const AdminNotificationCenter: React.FC = () => {
@@ -392,12 +415,12 @@ export const AdminNotificationCenter: React.FC = () => {
           </div>
 
           <form onSubmit={handleDispatch} className="space-y-5">
-            {/* 1. GEOGRAPHIC TARGETING: COUNTRY -> STATE LOVs (Exact Settings/Checkout Controls) */}
+            {/* 1. GEOGRAPHIC TARGETING: COUNTRY -> STATE LOVs (Hide State when All Countries selected) */}
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-3">
               <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                <Globe className="w-3.5 h-3.5 text-blue-600" /> 1. Geographic Targeting (Country &rarr; State / Province)
+                <Globe className="w-3.5 h-3.5 text-blue-600" /> 1. Geographic Targeting {isAllCountries ? '(Global — All Countries)' : '(Country → State / Province)'}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className={`grid grid-cols-1 ${isAllCountries ? '' : 'sm:grid-cols-2'} gap-3`}>
                 <ModernCountrySelect
                   label="Country / Region (LOV)"
                   countries={countries}
@@ -413,19 +436,21 @@ export const AdminNotificationCenter: React.FC = () => {
                   }}
                 />
 
-                <ModernStateSelect
-                  label="State / Province (LOV)"
-                  states={provinces}
-                  selectedState={selectedStateName}
-                  loading={loadingProvinces}
-                  placeholder={isAllCountries ? 'All States / Provinces' : 'Search or select state...'}
-                  onSelect={(name) => {
-                    setSelectedStateName(name || 'All States / Provinces');
-                    if (targetMode !== 'SPECIFIC_USERS') {
-                      setSelectedUserIds([]);
-                    }
-                  }}
-                />
+                {!isAllCountries && (
+                  <ModernStateSelect
+                    label="State / Province (LOV)"
+                    states={provinces}
+                    selectedState={selectedStateName}
+                    loading={loadingProvinces}
+                    placeholder="Search or select state..."
+                    onSelect={(name) => {
+                      setSelectedStateName(name || 'All States / Provinces');
+                      if (targetMode !== 'SPECIFIC_USERS') {
+                        setSelectedUserIds([]);
+                      }
+                    }}
+                  />
+                )}
               </div>
             </div>
 
@@ -587,50 +612,55 @@ export const AdminNotificationCenter: React.FC = () => {
             </div>
 
             {/* 3. LOVs: CATEGORY, PRIORITY, SENDER MAILBOX */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Category (LOV)
-                </label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
-                >
-                  {lovs.categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.label}</option>
-                  ))}
-                </select>
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-3">
+              <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <Filter className="w-3.5 h-3.5 text-blue-600" /> 3. Notification Classification &amp; Sender (LOVs)
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                    Category (LOV)
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
+                  >
+                    {lovs.categories.map((c) => (
+                      <option key={c.id} value={c.id}>{c.label}</option>
+                    ))}
+                  </select>
+                </div>
 
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Priority (LOV)
-                </label>
-                <select
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value as any)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
-                >
-                  {lovs.priorities.map((p) => (
-                    <option key={p.id} value={p.id}>{p.label}</option>
-                  ))}
-                </select>
-              </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                    Priority (LOV)
+                  </label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
+                  >
+                    {lovs.priorities.map((p) => (
+                      <option key={p.id} value={p.id}>{p.label}</option>
+                    ))}
+                  </select>
+                </div>
 
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Sender Mailbox (LOV)
-                </label>
-                <select
-                  value={senderMailbox}
-                  onChange={(e) => setSenderMailbox(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
-                >
-                  {lovs.senderMailboxes.map((m) => (
-                    <option key={m.id} value={m.id}>{m.label}</option>
-                  ))}
-                </select>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                    Sender Mailbox (From)
+                  </label>
+                  <select
+                    value={senderMailbox}
+                    onChange={(e) => setSenderMailbox(e.target.value)}
+                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
+                  >
+                    {lovs.senderMailboxes.map((m) => (
+                      <option key={m.id} value={m.id}>{m.label}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -870,35 +900,88 @@ export const AdminNotificationCenter: React.FC = () => {
             </div>
 
             {rightTab === 'campaigns' ? (
-              <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">
+              <div className="space-y-4 max-h-[760px] overflow-y-auto pr-1">
                 {campaigns.map((item) => (
                   <div
                     key={item.id}
-                    className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-100 dark:border-slate-800 space-y-1.5"
+                    className="p-4 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200/80 dark:border-slate-700 space-y-3"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-xs text-slate-900 dark:text-white line-clamp-1">{item.title}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold shrink-0">
+                    {/* Title + Status */}
+                    <div className="flex items-start justify-between gap-2 border-b border-slate-200/70 dark:border-slate-700 pb-2.5">
+                      <div className="min-w-0">
+                        <span className="font-extrabold text-sm text-slate-900 dark:text-white block">
+                          {item.title}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          Campaign ID: {item.id}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold shrink-0 ${
+                          item.status === 'COMPLETED'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : item.status === 'SCHEDULED'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-blue-100 text-blue-700'
+                        }`}
+                      >
                         {item.status}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold">
-                        {item.category || 'GENERAL'}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-                        {item.country ? `${item.country}${item.state ? ` • ${item.state}` : ''}` : 'All Countries'}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-semibold">
-                        <Clock className="w-2.5 h-2.5 inline mr-0.5" />
-                        {item.durationDays || 1}d • {item.repeatCadence || 'ONCE'}
-                      </span>
+
+                    {/* Structured Target & Audit Metadata */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200/70 dark:border-slate-800">
+                      <div>
+                        <span className="text-slate-400 font-semibold block text-[10px] uppercase">Sent To (Audience Option)</span>
+                        <span className="font-bold text-blue-700 dark:text-blue-300">
+                          {formatAudienceLabel(item.targetMode, item.targetAudience)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 font-semibold block text-[10px] uppercase">Region</span>
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          {item.country ? `${item.country}${item.state ? ` • ${item.state}` : ''}` : 'All Countries (Global)'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 font-semibold block text-[10px] uppercase">From (Mailbox / Admin)</span>
+                        <span className="font-semibold text-slate-700 dark:text-slate-300 break-all">
+                          {item.senderMailbox || 'alerts@atechconsult.com'}
+                        </span>
+                        {item.createdBy && (
+                          <span className="block text-[10px] text-slate-400">By: {item.createdBy}</span>
+                        )}
+                      </div>
+                      <div>
+                        <span className="text-slate-400 font-semibold block text-[10px] uppercase">Category / Duration</span>
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                          {item.category || 'GENERAL'} • {item.durationDays || 1}d ({item.repeatCadence || 'ONCE'})
+                        </span>
+                      </div>
+                      <div className="sm:col-span-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                        <span className="text-slate-400 font-semibold block text-[10px] uppercase">Sent Date &amp; Time</span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          {formatDateTimeUS(item.scheduledAt || item.startedAt)}
+                        </span>
+                      </div>
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">{item.message}</p>
-                    <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
-                      <span>{formatDateTimeUS(item.scheduledAt || item.startedAt)}</span>
-                      <span className="font-semibold text-emerald-600">
-                        ✓ {item.sentCount || 0}/{item.totalRecipients || 0} Sent
+
+                    {/* Complete Full Message Content (No Truncation) */}
+                    <div className="bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200/70 dark:border-slate-800">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Full Email Content</span>
+                      <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                        {item.message}
+                      </p>
+                    </div>
+
+                    {/* Confirmation & 8-Month Retention Footer */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] pt-1">
+                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                        ✓ Delivery Confirmed: {item.sentCount || 0} / {item.totalRecipients || 0} Sent
+                        {Number(item.failedCount || 0) > 0 ? ` (${item.failedCount} Failed)` : ''}
+                      </span>
+                      <span className="text-slate-400">
+                        Retained until: <strong className="text-slate-600 dark:text-slate-300">{formatDateOnlyUS(item.retainUntil)}</strong>
                       </span>
                     </div>
                   </div>
@@ -938,13 +1021,14 @@ export const AdminNotificationCenter: React.FC = () => {
                     className="px-2 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-[11px] font-semibold"
                   >
                     <option value="ALL">All Categories</option>
+                    <option value="TRANSACTIONAL">Transactional (System)</option>
                     {lovs.categories.map((c) => (
                       <option key={c.id} value={c.id}>{c.label}</option>
                     ))}
                   </select>
                 </div>
 
-                <div className="space-y-2 max-h-[500px] overflow-y-auto pr-1">
+                <div className="space-y-3 max-h-[680px] overflow-y-auto pr-1">
                   {auditLoading ? (
                     <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
                       <Loader2 className="w-4 h-4 animate-spin" /> Loading 8-month audit records...
@@ -958,27 +1042,57 @@ export const AdminNotificationCenter: React.FC = () => {
                     auditLogs.map((log) => (
                       <div
                         key={log.logId}
-                        className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 text-[11px] space-y-1"
+                        className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 text-[11px] space-y-2"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-slate-900 dark:text-white truncate">
-                            {log.recipientName || log.recipientEmail}
-                          </span>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-slate-900 dark:text-white">
+                              To: {log.recipientName || log.recipientEmail}
+                              {log.userId ? (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-mono text-slate-700 dark:text-slate-300">
+                                  User #{log.userId}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-slate-500 font-mono text-[10px] break-all">{log.recipientEmail}</div>
+                          </div>
                           {log.status === 'SENT' ? (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded shrink-0">
-                              <CheckCircle2 className="w-3 h-3" /> SENT
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full shrink-0">
+                              <CheckCircle2 className="w-3 h-3" /> CONFIRMED SENT
                             </span>
                           ) : (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-red-700 bg-red-100 px-1.5 py-0.5 rounded shrink-0">
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-red-700 bg-red-100 px-2 py-0.5 rounded-full shrink-0">
                               <XCircle className="w-3 h-3" /> FAILED
                             </span>
                           )}
                         </div>
-                        <div className="text-slate-500 font-mono text-[10px] truncate">{log.recipientEmail}</div>
-                        <div className="text-slate-700 dark:text-slate-300 font-semibold line-clamp-1">{log.subject}</div>
-                        <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
-                          <span>{[log.state, log.country].filter(Boolean).join(', ') || 'Global'} • {log.category}</span>
-                          <span>{formatDateTimeUS(log.sentAt)}</span>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200/70 dark:border-slate-800 text-[10px]">
+                          <div><span className="text-slate-400 font-bold">From:</span> <span className="font-mono text-slate-700 dark:text-slate-300">{log.senderMailbox}</span></div>
+                          <div><span className="text-slate-400 font-bold">Sent By:</span> <span className="text-slate-700 dark:text-slate-300">{log.sentBy || 'system'}</span></div>
+                          <div><span className="text-slate-400 font-bold">Audience:</span> <span className="font-semibold text-blue-700 dark:text-blue-300">{formatAudienceLabel(log.targetMode, log.targetAudience || log.category)}</span></div>
+                          <div><span className="text-slate-400 font-bold">Region:</span> <span className="text-slate-700 dark:text-slate-300">{[log.state, log.country].filter(Boolean).join(', ') || 'All Countries (Global)'}</span></div>
+                          <div className="sm:col-span-2"><span className="text-slate-400 font-bold">Sent Timestamp:</span> <span className="font-semibold text-slate-800 dark:text-slate-200">{formatDateTimeUS(log.sentAt)}</span></div>
+                          {log.messageId && (
+                            <div className="sm:col-span-2 truncate"><span className="text-slate-400 font-bold">SMTP Ref:</span> <span className="font-mono text-slate-500">{log.messageId}</span></div>
+                          )}
+                        </div>
+
+                        <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-slate-200/70 dark:border-slate-800 space-y-1">
+                          <div className="font-bold text-slate-900 dark:text-white text-xs">{log.subject}</div>
+                          {log.bodyText && (
+                            <p className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                              {log.bodyText}
+                            </p>
+                          )}
+                          {log.errorMessage && (
+                            <p className="text-[10px] text-red-600 font-mono">Error: {log.errorMessage}</p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span>Log ID: #{log.logId} • {log.category}</span>
+                          <span>Retained until: <strong className="text-slate-600 dark:text-slate-300">{formatDateOnlyUS(log.retainUntil)}</strong></span>
                         </div>
                       </div>
                     ))

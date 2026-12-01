@@ -71,6 +71,9 @@ export async function ensureEmailAuditTables() {
             [country]         NVARCHAR(120) NULL,
             [state]           NVARCHAR(120) NULL,
             [subject]         NVARCHAR(300) NOT NULL,
+            [body_text]       NVARCHAR(MAX) NULL,
+            [target_mode]     NVARCHAR(30)  NULL,
+            [target_audience] NVARCHAR(60)  NULL,
             [category]        NVARCHAR(60)  NOT NULL DEFAULT 'GENERAL',
             [priority]        NVARCHAR(30)  NOT NULL DEFAULT 'normal',
             [sender_mailbox]  NVARCHAR(120) NOT NULL DEFAULT 'alerts@atechconsult.com',
@@ -80,6 +83,7 @@ export async function ensureEmailAuditTables() {
             [error_message]   NVARCHAR(MAX) NULL,
             [duration_days]   INT           NULL,
             [sent_by]         NVARCHAR(150) NULL,
+            [timezone_label]  NVARCHAR(60)  NOT NULL DEFAULT 'America/Chicago (US Central)',
             [sent_at]         DATETIME2     NOT NULL DEFAULT SYSUTCDATETIME(),
             [retain_until]    DATETIME2     NOT NULL DEFAULT DATEADD(MONTH, 8, SYSUTCDATETIME())
           );
@@ -87,6 +91,17 @@ export async function ensureEmailAuditTables() {
           CREATE INDEX IX_EmailLogs_Recipient ON [dbo].[Email_Notification_Logs]([recipient_email]);
           CREATE INDEX IX_EmailLogs_Campaign ON [dbo].[Email_Notification_Logs]([campaign_id]);
           CREATE INDEX IX_EmailLogs_RetainUntil ON [dbo].[Email_Notification_Logs]([retain_until]);
+        END
+        ELSE
+        BEGIN
+          IF COL_LENGTH('[dbo].[Email_Notification_Logs]', 'body_text') IS NULL
+            ALTER TABLE [dbo].[Email_Notification_Logs] ADD [body_text] NVARCHAR(MAX) NULL;
+          IF COL_LENGTH('[dbo].[Email_Notification_Logs]', 'target_mode') IS NULL
+            ALTER TABLE [dbo].[Email_Notification_Logs] ADD [target_mode] NVARCHAR(30) NULL;
+          IF COL_LENGTH('[dbo].[Email_Notification_Logs]', 'target_audience') IS NULL
+            ALTER TABLE [dbo].[Email_Notification_Logs] ADD [target_audience] NVARCHAR(60) NULL;
+          IF COL_LENGTH('[dbo].[Email_Notification_Logs]', 'timezone_label') IS NULL
+            ALTER TABLE [dbo].[Email_Notification_Logs] ADD [timezone_label] NVARCHAR(60) NOT NULL DEFAULT 'America/Chicago (US Central)';
         END
       `);
 
@@ -113,6 +128,9 @@ export async function logCustomerEmail({
   country = null,
   state = null,
   subject,
+  bodyText = null,
+  targetMode = null,
+  targetAudience = null,
   category = 'GENERAL',
   priority = 'normal',
   senderMailbox = 'alerts@atechconsult.com',
@@ -122,15 +140,16 @@ export async function logCustomerEmail({
   errorMessage = null,
   durationDays = null,
   sentBy = 'system',
+  timezoneLabel = 'America/Chicago (US Central)',
 }) {
   try {
     await ensureEmailAuditTables();
     await prisma.$executeRawUnsafe(
       `
       INSERT INTO [dbo].[Email_Notification_Logs]
-        (campaign_id, user_id, recipient_email, recipient_name, country, state, subject, category, priority, sender_mailbox, channel, status, message_id, error_message, duration_days, sent_by, sent_at, retain_until)
+        (campaign_id, user_id, recipient_email, recipient_name, country, state, subject, body_text, target_mode, target_audience, category, priority, sender_mailbox, channel, status, message_id, error_message, duration_days, sent_by, timezone_label, sent_at, retain_until)
       VALUES
-        (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, @P10, @P11, @P12, @P13, @P14, @P15, @P16, SYSUTCDATETIME(), DATEADD(MONTH, ${EMAIL_AUDIT_RETENTION_MONTHS}, SYSUTCDATETIME()))
+        (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, @P10, @P11, @P12, @P13, @P14, @P15, @P16, @P17, @P18, @P19, @P20, SYSUTCDATETIME(), DATEADD(MONTH, ${EMAIL_AUDIT_RETENTION_MONTHS}, SYSUTCDATETIME()))
       `,
       campaignId,
       userId ? Number(userId) : null,
@@ -139,6 +158,9 @@ export async function logCustomerEmail({
       country ? String(country).slice(0, 120) : null,
       state ? String(state).slice(0, 120) : null,
       String(subject || '(No Subject)').slice(0, 300),
+      bodyText ? String(bodyText) : null,
+      targetMode ? String(targetMode).slice(0, 30) : null,
+      targetAudience ? String(targetAudience).slice(0, 60) : null,
       String(category || 'GENERAL').slice(0, 60),
       String(priority || 'normal').slice(0, 30),
       String(senderMailbox || 'alerts@atechconsult.com').slice(0, 120),
@@ -147,7 +169,8 @@ export async function logCustomerEmail({
       messageId ? String(messageId).slice(0, 255) : null,
       errorMessage ? String(errorMessage).slice(0, 2000) : null,
       durationDays ? Number(durationDays) : null,
-      sentBy ? String(sentBy).slice(0, 150) : 'system'
+      sentBy ? String(sentBy).slice(0, 150) : 'system',
+      String(timezoneLabel || 'America/Chicago (US Central)').slice(0, 60)
     );
   } catch (err) {
     console.warn('[EmailAudit] Failed to log customer email:', err.message);
@@ -213,6 +236,9 @@ export async function queryEmailAuditLogs({
       country,
       state,
       subject,
+      body_text AS bodyText,
+      target_mode AS targetMode,
+      target_audience AS targetAudience,
       category,
       priority,
       sender_mailbox AS senderMailbox,
@@ -222,6 +248,7 @@ export async function queryEmailAuditLogs({
       error_message AS errorMessage,
       duration_days AS durationDays,
       sent_by AS sentBy,
+      timezone_label AS timezoneLabel,
       sent_at AS sentAt,
       retain_until AS retainUntil
     FROM [dbo].[Email_Notification_Logs]

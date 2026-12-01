@@ -494,7 +494,7 @@ async function executeThrottledEmailDispatch(jobId, recipients, job) {
 
           activeJob.sentCount += 1;
 
-          // Record in 8-month persistent customer email audit ledger
+          // Record in 8-month persistent customer email audit ledger (with full body, target option, and US Central timezone)
           await logCustomerEmail({
             campaignId: activeJob.jobId,
             userId: recipient.userId,
@@ -503,6 +503,9 @@ async function executeThrottledEmailDispatch(jobId, recipients, job) {
             country: recipient.country || activeJob.country,
             state: recipient.state || activeJob.state,
             subject,
+            bodyText: activeJob.message,
+            targetMode: activeJob.targetMode,
+            targetAudience: activeJob.targetMode === 'SPECIFIC_USERS' ? 'SPECIFIC_USERS' : activeJob.targetAudience,
             category: activeJob.category,
             priority: activeJob.priority,
             senderMailbox: activeJob.senderMailbox,
@@ -511,6 +514,7 @@ async function executeThrottledEmailDispatch(jobId, recipients, job) {
             messageId: info?.messageId || null,
             durationDays: activeJob.durationDays,
             sentBy: activeJob.createdBy,
+            timezoneLabel: 'America/Chicago (US Central)',
           });
         } catch (err) {
           activeJob.failedCount += 1;
@@ -525,6 +529,9 @@ async function executeThrottledEmailDispatch(jobId, recipients, job) {
             country: recipient.country || activeJob.country,
             state: recipient.state || activeJob.state,
             subject,
+            bodyText: activeJob.message,
+            targetMode: activeJob.targetMode,
+            targetAudience: activeJob.targetMode === 'SPECIFIC_USERS' ? 'SPECIFIC_USERS' : activeJob.targetAudience,
             category: activeJob.category,
             priority: activeJob.priority,
             senderMailbox: activeJob.senderMailbox,
@@ -533,6 +540,7 @@ async function executeThrottledEmailDispatch(jobId, recipients, job) {
             errorMessage: err.message,
             durationDays: activeJob.durationDays,
             sentBy: activeJob.createdBy,
+            timezoneLabel: 'America/Chicago (US Central)',
           });
         }
       })
