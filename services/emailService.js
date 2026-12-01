@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { logCustomerEmail } from './emailAuditService.js';
 
 // ==============================================================================
 // Service: emailService.js
@@ -14,9 +15,9 @@ const SMTP_HOST = process.env.SMTP_HOST || 'mail.atechconsult.com';
 const SMTP_PORT = Number(process.env.SMTP_PORT) || 465;
 const SMTP_SECURE = process.env.SMTP_SECURE === 'false' ? false : true;
 
-// Helper to create hardened pooled transporter
+// Helper to create hardened pooled transporter with automatic 8-month customer email audit logging
 function createMailTransporter(user, pass) {
-  return nodemailer.createTransport({
+  const transporter = nodemailer.createTransport({
     host: SMTP_HOST,
     port: SMTP_PORT,
     secure: SMTP_SECURE,
@@ -31,6 +32,53 @@ function createMailTransporter(user, pass) {
     maxConnections: 5,
     maxMessages: 100,
   });
+
+  const originalSendMail = transporter.sendMail.bind(transporter);
+  transporter.sendMail = async (mailOptions, ...rest) => {
+    const alreadyLogged = mailOptions?.headers && mailOptions.headers['X-ATC-Audit-Logged'] === '1';
+    const recipientList = Array.isArray(mailOptions?.to)
+      ? mailOptions.to
+      : String(mailOptions?.to || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+    try {
+      const info = await originalSendMail(mailOptions, ...rest);
+      if (!alreadyLogged && recipientList.length > 0) {
+        for (const recipientEmail of recipientList) {
+          logCustomerEmail({
+            recipientEmail,
+            subject: mailOptions?.subject || '(No Subject)',
+            category: 'TRANSACTIONAL',
+            priority: 'normal',
+            senderMailbox: user,
+            channel: 'EMAIL',
+            status: 'SENT',
+            messageId: info?.messageId || null,
+            sentBy: 'system',
+          }).catch(() => {});
+        }
+      }
+      return info;
+    } catch (err) {
+      if (!alreadyLogged && recipientList.length > 0) {
+        for (const recipientEmail of recipientList) {
+          logCustomerEmail({
+            recipientEmail,
+            subject: mailOptions?.subject || '(No Subject)',
+            category: 'TRANSACTIONAL',
+            priority: 'normal',
+            senderMailbox: user,
+            channel: 'EMAIL',
+            status: 'FAILED',
+            errorMessage: err.message,
+            sentBy: 'system',
+          }).catch(() => {});
+        }
+      }
+      throw err;
+    }
+  };
+
+  return transporter;
 }
 
 // 1. Dedicated Transporters

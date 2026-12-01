@@ -41,6 +41,9 @@ import {
   markInvoiceAsPaid,
   voidAdminInvoice,
   adminUpdateSubscription,
+  getBroadcastMetadataLovs,
+  previewBroadcastRecipients,
+  getCustomerEmailAuditLogs,
   dispatchBroadcastNotification,
   getBroadcastJobStatus,
   getBroadcastHistory,
@@ -95,6 +98,9 @@ router.patch('/subscriptions/:id', adminUpdateSubscription);
 router.get('/announcements', getAnnouncements);
 router.post('/announcements', createAnnouncement);
 router.delete('/announcements/:id', deleteAnnouncement);
+router.get('/broadcasts/lovs', getBroadcastMetadataLovs);
+router.post('/broadcasts/preview-recipients', previewBroadcastRecipients);
+router.get('/broadcasts/email-logs', getCustomerEmailAuditLogs);
 router.post('/broadcasts/dispatch', dispatchBroadcastNotification);
 router.get('/broadcasts/job/:jobId', getBroadcastJobStatus);
 router.get('/broadcasts/history', getBroadcastHistory);

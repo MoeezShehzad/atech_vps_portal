@@ -16,7 +16,14 @@ import { calculateTicketMetrics } from '../services/ticketAutomationService.js';
 import { sanitizeAuditDetails } from './securityController.js';
 import { createStripeRefund } from '../services/stripeService.js';
 import { gracefulSuspendSubscription, reactivateSubscription } from '../services/billingRetentionService.js';
-import { startBroadcastCampaign, getBroadcastJobStatus as getJobStatus, listRecentBroadcasts } from '../services/safeBroadcastService.js';
+import {
+  startBroadcastCampaign,
+  getBroadcastJobStatus as getJobStatus,
+  listRecentBroadcasts,
+  getBroadcastLovs,
+  resolveBroadcastRecipients,
+} from '../services/safeBroadcastService.js';
+import { queryEmailAuditLogs } from '../services/emailAuditService.js';
 import { sanitizeInfrastructureError } from '../lib/errorSanitizer.js';
 import { apiCache } from '../services/cacheService.js';
 
@@ -1994,37 +2001,132 @@ export async function adminUpdateSubscription(req, res) {
 // ==============================================================================
 
 /**
+ * GET /api/admin/broadcasts/lovs - Returns dropdown LOVs for Notification Composer
+ */
+export function getBroadcastMetadataLovs(req, res) {
+  return res.json({ success: true, lovs: getBroadcastLovs() });
+}
+
+/**
+ * POST /api/admin/broadcasts/preview-recipients - Preview & search users by Country/State/Audience
+ */
+export async function previewBroadcastRecipients(req, res) {
+  try {
+    const {
+      targetMode = 'ALL_MATCHING',
+      targetAudience = 'ALL_USERS',
+      country = '',
+      state = '',
+      search = '',
+    } = req.body || {};
+
+    const users = await resolveBroadcastRecipients({
+      targetMode: 'ALL_MATCHING',
+      targetAudience,
+      country,
+      state,
+      search,
+    });
+
+    return res.json({
+      success: true,
+      count: users.length,
+      users,
+    });
+  } catch (error) {
+    console.error('previewBroadcastRecipients error:', error);
+    return res.status(500).json({ error: 'Failed to load matching recipients' });
+  }
+}
+
+/**
+ * GET /api/admin/broadcasts/email-logs - Persistent 8-month per-customer email audit log
+ */
+export async function getCustomerEmailAuditLogs(req, res) {
+  try {
+    const { search, country, state, category, status, campaignId, limit = 100, offset = 0 } = req.query;
+    const result = await queryEmailAuditLogs({
+      search,
+      country,
+      state,
+      category,
+      status,
+      campaignId,
+      limit,
+      offset,
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('getCustomerEmailAuditLogs error:', error);
+    return res.status(500).json({ error: 'Failed to load customer email audit logs' });
+  }
+}
+
+/**
  * POST /api/admin/broadcasts/dispatch (and /api/admin/broadcast)
  */
 export async function dispatchBroadcastNotification(req, res) {
   try {
-    const { title, message, audience, targetAudience = 'ALL_USERS', channels = { inApp: true, email: true }, priority = 'normal' } = req.body;
+    const {
+      title,
+      message,
+      category = 'GENERAL',
+      priority = 'normal',
+      senderMailbox = 'alerts@atechconsult.com',
+      targetMode = 'ALL_MATCHING',
+      audience,
+      targetAudience = 'ALL_USERS',
+      country = '',
+      state = '',
+      specificUserIds = [],
+      channels = { inApp: true, email: true },
+      scheduleMode = 'IMMEDIATE',
+      scheduledAt = null,
+      durationDays = 1,
+      repeatCadence = 'ONCE',
+    } = req.body;
+
     if (!title || !message) {
       return res.status(400).json({ error: 'Title and message are required' });
+    }
+
+    if (String(targetMode).toUpperCase() === 'SPECIFIC_USERS' && (!Array.isArray(specificUserIds) || specificUserIds.length === 0)) {
+      return res.status(400).json({ error: 'Please select at least one specific user to notify.' });
     }
 
     const aud = audience || targetAudience;
     const result = await startBroadcastCampaign({
       title,
       message,
-      targetAudience: aud,
-      channels,
+      category,
       priority,
+      senderMailbox,
+      targetMode,
+      targetAudience: aud,
+      country,
+      state,
+      specificUserIds,
+      channels,
+      scheduleMode,
+      scheduledAt,
+      durationDays,
+      repeatCadence,
       adminEmail: req.adminUser.email,
     });
 
+    const geoLabel = country ? ` [${country}${state ? `, ${state}` : ''}]` : ' [All Countries]';
     await prisma.activityLog.create({
       data: {
         userId: req.adminUser.userId,
         action: 'ADMIN_BROADCAST_DISPATCHED',
         status: 'SUCCESS',
-        details: `Admin initiated broadcast '${title}' to ${aud}. Total recipients: ${result.totalRecipients}`,
+        details: `Admin initiated ${category} notification '${title}' (${targetMode}/${aud}${geoLabel}, ${durationDays}d, ${scheduleMode}). Total recipients: ${result.totalRecipients}`,
       },
     });
 
     return res.json({
       success: true,
-      message: `Broadcast campaign queued safely (${result.totalRecipients} recipients).`,
+      message: result.message || `Broadcast campaign queued safely (${result.totalRecipients} recipients).`,
       job: result,
     });
   } catch (error) {
@@ -2047,8 +2149,8 @@ export function getBroadcastJobStatus(req, res) {
 /**
  * GET /api/admin/broadcasts/history (and /api/admin/broadcast-history)
  */
-export function getBroadcastHistory(req, res) {
-  const history = listRecentBroadcasts();
+export async function getBroadcastHistory(req, res) {
+  const history = await listRecentBroadcasts();
   return res.json({ success: true, history });
 }
 
