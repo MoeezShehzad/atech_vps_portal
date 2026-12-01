@@ -64,6 +64,8 @@ Customers are responsible for:
 - **Customer Accountability:** Customers are responsible for all activities performed using their assigned credentials and must immediately notify ATC (**admin@atechconsult.com**) of any suspected credential compromise, unauthorized access, or security incident.
 - **Security Best Practices:** ATC strongly recommends enabling multi-factor authentication (MFA) wherever supported and assigning individual user accounts rather than sharing administrator credentials.
 
+**ATC Security Recommendation:** For stronger protection, ATC should require a minimum password length of 12 characters and MFA for all administrative and VPN accounts. Mandatory password rotation every 90 days can be included as ATC's contractual policy, although modern security guidance generally favors changing passwords when compromise is suspected rather than requiring routine changes without cause.
+
 Customers are responsible for activities performed through their accounts, subject to applicable law.
 
 ---
@@ -90,6 +92,8 @@ Customers must not use ATC Cloud Services for:
 **Refund and Compensation Policy:** To the maximum extent permitted by applicable law, customers shall not be entitled to refunds, credits, reimbursement, or compensation for service interruptions, suspensions, or terminations resulting from the customer's unlawful activities, security violations, or breaches of ATC's Terms and Conditions. Any prepaid fees shall remain non-refundable, except where otherwise required by applicable law or expressly stated in the applicable service agreement.
 
 **Limitation of Liability:** To the maximum extent permitted by applicable law, ATC shall not be liable for business interruptions, loss of revenue, operational disruptions, or other damages resulting from suspensions or terminations carried out in good faith and in accordance with applicable laws and these Terms and Conditions.
+
+**Important Legal Consideration:** Because ATC provides services internationally, the enforceability of immediate termination and non-refundable payment provisions may vary by jurisdiction. A foreign law enforcement request does not automatically create a legal obligation for a U.S.-based provider. ATC should have these provisions reviewed by qualified legal counsel before incorporating them into its final customer agreement.
 
 ATC reserves the right to investigate reported violations and restrict, suspend, or terminate services when reasonably necessary and legally permitted.
 
@@ -131,7 +135,7 @@ ATC shall not be responsible for service commitments, performance guarantees, or
 
 To the maximum extent permitted by applicable law, ATC shall not be liable for losses, damages, service interruptions, or other claims arising from matters expressly excluded from the agreed scope of services, except where liability cannot legally be excluded or where otherwise required under the applicable service agreement.
 
-ATC does not guarantee uninterrupted or error-free service unless expressly agreed in writing.
+ATC does not guarantee uninterrupted or error-free service unless expressly agreed in writing. This wording protects ATC's ability to perform necessary maintenance without requiring customer approval, while making reasonable efforts to provide notice and minimize downtime. The refund and liability provisions should be reviewed by legal counsel before publication, particularly for international customers and services covered by an SLA.
 
 ---
 
@@ -334,7 +338,6 @@ NOTE: We are currently updating the Terms and Conditions governing ATC's Cloud, 
         },
       });
     }
-
     const existing = await prisma.legalPolicyVersion.findFirst({
       where: {
         policyType: pol.policyType,
