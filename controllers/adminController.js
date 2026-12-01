@@ -2018,6 +2018,7 @@ export async function previewBroadcastRecipients(req, res) {
       country = '',
       state = '',
       search = '',
+      ignoreGeoOnSearch = false,
     } = req.body || {};
 
     const users = await resolveBroadcastRecipients({
@@ -2026,6 +2027,7 @@ export async function previewBroadcastRecipients(req, res) {
       country,
       state,
       search,
+      ignoreGeoOnSearch: Boolean(ignoreGeoOnSearch),
     });
 
     return res.json({

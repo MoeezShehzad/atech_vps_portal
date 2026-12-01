@@ -98,19 +98,10 @@ export async function resolveBroadcastRecipients({
   state = '',
   specificUserIds = [],
   search = '',
+  ignoreGeoOnSearch = false,
 } = {}) {
   const userQuery = { isActive: true };
-
-  // Geo filters (Country & State/Province)
-  const cleanCountry = String(country || '').trim();
-  const cleanState = String(state || '').trim();
-
-  if (cleanCountry && cleanCountry.toUpperCase() !== 'ALL') {
-    userQuery.country = { equals: cleanCountry };
-  }
-  if (cleanState && cleanState.toUpperCase() !== 'ALL') {
-    userQuery.state = { equals: cleanState };
-  }
+  const hasSearch = Boolean(search && String(search).trim());
 
   // Specific Users mode vs Audience Segment
   const cleanIds = Array.isArray(specificUserIds)
@@ -121,8 +112,22 @@ export async function resolveBroadcastRecipients({
     if (cleanIds.length === 0) {
       return [];
     }
+    // Always honor explicitly selected specific users regardless of geo filter
     userQuery.userId = { in: cleanIds };
   } else {
+    // Geo filters (Country & State/Province) — bypassed only when admin is explicitly searching by email/name
+    if (!(ignoreGeoOnSearch && hasSearch)) {
+      const cleanCountry = String(country || '').trim();
+      const cleanState = String(state || '').trim();
+
+      if (cleanCountry && cleanCountry.toUpperCase() !== 'ALL' && !cleanCountry.toLowerCase().startsWith('all countries')) {
+        userQuery.country = { equals: cleanCountry };
+      }
+      if (cleanState && cleanState.toUpperCase() !== 'ALL' && !cleanState.toLowerCase().startsWith('all states')) {
+        userQuery.state = { equals: cleanState };
+      }
+    }
+
     const audKey = String(targetAudience || 'ALL_USERS').toUpperCase();
     if (audKey === 'ACTIVE_VPS_USERS' || audKey === 'VPS_OWNERS') {
       userQuery.virtualMachines = {
@@ -152,13 +157,15 @@ export async function resolveBroadcastRecipients({
     orderBy: { fullName: 'asc' },
   });
 
-  if (search && String(search).trim()) {
+  if (hasSearch) {
     const q = String(search).trim().toLowerCase();
     return users.filter(
       (u) =>
         (u.email || '').toLowerCase().includes(q) ||
         (u.fullName || '').toLowerCase().includes(q) ||
-        (u.city || '').toLowerCase().includes(q)
+        (u.city || '').toLowerCase().includes(q) ||
+        (u.state || '').toLowerCase().includes(q) ||
+        (u.country || '').toLowerCase().includes(q)
     );
   }
 

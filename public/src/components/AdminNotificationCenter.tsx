@@ -17,20 +17,12 @@ import {
 } from 'lucide-react';
 import { apiCall } from '../services/api';
 import { useToast } from './Toast';
-
-interface CountryOption {
-  id: number;
-  code: string;
-  name: string;
-  flag: string;
-  dialCode: string;
-}
-
-interface ProvinceOption {
-  id: string | number;
-  name: string;
-  code: string;
-}
+import {
+  ModernCountrySelect,
+  ModernStateSelect,
+  type CountryOption,
+  type GeoItem,
+} from './ModernFormControls';
 
 interface RecipientUser {
   userId: number;
@@ -109,19 +101,21 @@ export const AdminNotificationCenter: React.FC = () => {
   // LOVs & Geo Data
   const [lovs, setLovs] = useState<BroadcastLovs>(DEFAULT_LOVS);
   const [countries, setCountries] = useState<CountryOption[]>([]);
-  const [provinces, setProvinces] = useState<ProvinceOption[]>([]);
+  const [loadingCountries, setLoadingCountries] = useState(true);
+  const [provinces, setProvinces] = useState<GeoItem[]>([]);
   const [loadingProvinces, setLoadingProvinces] = useState(false);
 
   // Composer State
   const [selectedCountryCode, setSelectedCountryCode] = useState('ALL');
-  const [selectedCountryName, setSelectedCountryName] = useState('ALL');
-  const [selectedStateName, setSelectedStateName] = useState('ALL');
+  const [selectedCountryName, setSelectedCountryName] = useState('All Countries (Global)');
+  const [selectedStateName, setSelectedStateName] = useState('All States / Provinces');
   const [targetMode, setTargetMode] = useState<'ALL_MATCHING' | 'SPECIFIC_USERS'>('ALL_MATCHING');
   const [targetAudience, setTargetAudience] = useState('ALL_USERS');
   const [matchingUsers, setMatchingUsers] = useState<RecipientUser[]>([]);
   const [loadingRecipients, setLoadingRecipients] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
+  const [selectedUsersMap, setSelectedUsersMap] = useState<Record<number, RecipientUser>>({});
 
   const [category, setCategory] = useState('GENERAL');
   const [priority, setPriority] = useState<'normal' | 'high' | 'urgent'>('normal');
@@ -158,28 +152,43 @@ export const AdminNotificationCenter: React.FC = () => {
       })
       .catch(() => {});
 
+    setLoadingCountries(true);
     apiCall('/geo/countries')
       .then((res) => {
-        if (res?.countries) setCountries(res.countries);
+        if (res?.countries) {
+          const globalOption: CountryOption = {
+            id: 0,
+            code: 'ALL',
+            name: 'All Countries (Global)',
+            flag: '🌐',
+            dialCode: '',
+          };
+          setCountries([globalOption, ...res.countries]);
+        }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setLoadingCountries(false));
   }, []);
 
   // Fetch Provinces when Country changes
   useEffect(() => {
     if (!selectedCountryCode || selectedCountryCode === 'ALL') {
-      setProvinces([]);
-      setSelectedStateName('ALL');
+      setProvinces([{ id: 'ALL', name: 'All States / Provinces', code: 'ALL' }]);
+      setSelectedStateName('All States / Provinces');
       return;
     }
     setLoadingProvinces(true);
     apiCall(`/geo/provinces?countryCode=${encodeURIComponent(selectedCountryCode)}`)
       .then((res) => {
-        setProvinces(res?.provinces || []);
+        const list: GeoItem[] = res?.provinces || [];
+        setProvinces([{ id: 'ALL', name: 'All States / Provinces', code: 'ALL' }, ...list]);
       })
-      .catch(() => setProvinces([]))
+      .catch(() => setProvinces([{ id: 'ALL', name: 'All States / Provinces', code: 'ALL' }]))
       .finally(() => setLoadingProvinces(false));
   }, [selectedCountryCode]);
+
+  const isAllCountries = selectedCountryCode === 'ALL' || selectedCountryName.startsWith('All Countries');
+  const isAllStates = !selectedStateName || selectedStateName === 'ALL' || selectedStateName.startsWith('All States');
 
   // Preview matching recipients whenever Country, State, or Audience changes
   const fetchMatchingRecipients = useCallback(async () => {
@@ -190,9 +199,10 @@ export const AdminNotificationCenter: React.FC = () => {
         body: JSON.stringify({
           targetMode,
           targetAudience,
-          country: selectedCountryName === 'ALL' ? '' : selectedCountryName,
-          state: selectedStateName === 'ALL' ? '' : selectedStateName,
+          country: isAllCountries ? '' : selectedCountryName,
+          state: isAllStates ? '' : selectedStateName,
           search: userSearch,
+          ignoreGeoOnSearch: targetMode === 'SPECIFIC_USERS' && userSearch.trim().length > 0,
         }),
       });
       if (res?.success) {
@@ -203,7 +213,7 @@ export const AdminNotificationCenter: React.FC = () => {
     } finally {
       setLoadingRecipients(false);
     }
-  }, [targetMode, targetAudience, selectedCountryName, selectedStateName, userSearch]);
+  }, [targetMode, targetAudience, isAllCountries, selectedCountryName, isAllStates, selectedStateName, userSearch]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -262,10 +272,15 @@ export const AdminNotificationCenter: React.FC = () => {
     return () => clearInterval(interval);
   }, [activeJob?.jobId, activeJob?.status, fetchCampaigns, fetchAuditLogs, toast]);
 
-  const toggleUserSelection = (userId: number) => {
-    setSelectedUserIds((prev) =>
-      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
-    );
+  const toggleUserSelection = (u: RecipientUser) => {
+    setSelectedUserIds((prev) => {
+      const exists = prev.includes(u.userId);
+      if (exists) {
+        return prev.filter((id) => id !== u.userId);
+      }
+      return [...prev, u.userId];
+    });
+    setSelectedUsersMap((prev) => ({ ...prev, [u.userId]: u }));
   };
 
   const handleDispatch = async (e: React.FormEvent) => {
@@ -305,8 +320,8 @@ export const AdminNotificationCenter: React.FC = () => {
           senderMailbox,
           targetMode,
           targetAudience,
-          country: selectedCountryName === 'ALL' ? '' : selectedCountryName,
-          state: selectedStateName === 'ALL' ? '' : selectedStateName,
+          country: isAllCountries ? '' : selectedCountryName,
+          state: isAllStates ? '' : selectedStateName,
           specificUserIds: targetMode === 'SPECIFIC_USERS' ? selectedUserIds : [],
           channels: { inApp, email: sendEmail },
           scheduleMode,
@@ -377,68 +392,40 @@ export const AdminNotificationCenter: React.FC = () => {
           </div>
 
           <form onSubmit={handleDispatch} className="space-y-5">
-            {/* 1. GEOGRAPHIC TARGETING: COUNTRY -> STATE LOVs */}
+            {/* 1. GEOGRAPHIC TARGETING: COUNTRY -> STATE LOVs (Exact Settings/Checkout Controls) */}
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-3">
               <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-blue-600" /> 1. Geographic Targeting (Country &rarr; State / Province)
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                    Select Country (LOV)
-                  </label>
-                  <select
-                    value={selectedCountryCode}
-                    onChange={(e) => {
-                      const code = e.target.value;
-                      setSelectedCountryCode(code);
-                      if (code === 'ALL') {
-                        setSelectedCountryName('ALL');
-                      } else {
-                        const found = countries.find((c) => c.code === code);
-                        setSelectedCountryName(found ? found.name : code);
-                      }
-                      setSelectedStateName('ALL');
+                <ModernCountrySelect
+                  label="Country / Region (LOV)"
+                  countries={countries}
+                  selectedCode={selectedCountryCode}
+                  loading={loadingCountries}
+                  onSelect={(c) => {
+                    setSelectedCountryCode(c.code);
+                    setSelectedCountryName(c.name);
+                    setSelectedStateName('All States / Provinces');
+                    if (targetMode !== 'SPECIFIC_USERS') {
                       setSelectedUserIds([]);
-                    }}
-                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
-                  >
-                    <option value="ALL">🌐 All Countries (Global)</option>
-                    {countries.map((c) => (
-                      <option key={c.code} value={c.code}>
-                        {c.flag} {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    }
+                  }}
+                />
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                    Select State / Province (LOV)
-                  </label>
-                  <select
-                    value={selectedStateName}
-                    disabled={selectedCountryCode === 'ALL' || loadingProvinces}
-                    onChange={(e) => {
-                      setSelectedStateName(e.target.value);
+                <ModernStateSelect
+                  label="State / Province (LOV)"
+                  states={provinces}
+                  selectedState={selectedStateName}
+                  loading={loadingProvinces}
+                  placeholder={isAllCountries ? 'All States / Provinces' : 'Search or select state...'}
+                  onSelect={(name) => {
+                    setSelectedStateName(name || 'All States / Provinces');
+                    if (targetMode !== 'SPECIFIC_USERS') {
                       setSelectedUserIds([]);
-                    }}
-                    className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
-                  >
-                    <option value="ALL">
-                      {loadingProvinces
-                        ? 'Loading states...'
-                        : selectedCountryCode === 'ALL'
-                        ? 'Select a country first (or All)'
-                        : `All States / Provinces (${provinces.length})`}
-                    </option>
-                    {provinces.map((p) => (
-                      <option key={p.id} value={p.name}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                    }
+                  }}
+                />
               </div>
             </div>
 
@@ -512,7 +499,14 @@ export const AdminNotificationCenter: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSelectedUserIds(matchingUsers.map((u) => u.userId))}
+                      onClick={() => {
+                        const mapCopy = { ...selectedUsersMap };
+                        matchingUsers.forEach((u) => {
+                          mapCopy[u.userId] = u;
+                        });
+                        setSelectedUsersMap(mapCopy);
+                        setSelectedUserIds((prev) => Array.from(new Set([...prev, ...matchingUsers.map((u) => u.userId)])));
+                      }}
                       className="px-2.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       Select All
@@ -526,6 +520,29 @@ export const AdminNotificationCenter: React.FC = () => {
                     </button>
                   </div>
 
+                  {selectedUserIds.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {selectedUserIds.map((uid) => {
+                        const u = selectedUsersMap[uid];
+                        return (
+                          <span
+                            key={uid}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 text-[10px] font-bold"
+                          >
+                            {u ? `${u.fullName} (${u.email})` : `User #${uid}`}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedUserIds((prev) => prev.filter((id) => id !== uid))}
+                              className="hover:text-red-600 ml-0.5 cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   <div className="max-h-44 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
                     {loadingRecipients ? (
                       <div className="p-4 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
@@ -533,7 +550,9 @@ export const AdminNotificationCenter: React.FC = () => {
                       </div>
                     ) : matchingUsers.length === 0 ? (
                       <div className="p-4 text-center text-xs text-slate-400">
-                        No users match the selected country/state filter.
+                        {userSearch.trim()
+                          ? `No active user found matching "${userSearch.trim()}".`
+                          : 'No users in this region yet. Type an email or name above to search all customers.'}
                       </div>
                     ) : (
                       matchingUsers.map((u) => (
@@ -545,7 +564,7 @@ export const AdminNotificationCenter: React.FC = () => {
                             <input
                               type="checkbox"
                               checked={selectedUserIds.includes(u.userId)}
-                              onChange={() => toggleUserSelection(u.userId)}
+                              onChange={() => toggleUserSelection(u)}
                               className="rounded text-blue-600"
                             />
                             <div className="truncate">
