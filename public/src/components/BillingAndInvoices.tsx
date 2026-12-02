@@ -549,7 +549,7 @@ export default function BillingAndInvoices() {
             </span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-            Expires {String(revealedCard?.expMonth || summary?.paymentMethod?.expMonth || '12').padStart(2, '0')}/{String(revealedCard?.expYear || summary?.paymentMethod?.expYear || '28').slice(-2)}
+            Expires ••/••
           </p>
         </div>
       </div>

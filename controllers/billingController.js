@@ -200,8 +200,8 @@ export async function getBillingOverview(req, res) {
         paymentMethod: {
           brand: savedCard ? savedCard.cardBrand : 'Visa',
           last4: savedCard ? savedCard.last4 : '4242',
-          expMonth: savedCard ? savedCard.expMonth : '12',
-          expYear: expYearFormatted,
+          expMonth: '**',
+          expYear: '**',
           funding: 'Credit',
           holderName: (savedCard && savedCard.cardholderName) || user.fullName || 'Authorized Customer',
           hasSavedMethod: Boolean(savedCard),
@@ -211,8 +211,8 @@ export async function getBillingOverview(req, res) {
               methodId: savedCard.methodId,
               brand: savedCard.cardBrand,
               last4: savedCard.last4,
-              expMonth: savedCard.expMonth,
-              expYear: expYearFormatted,
+              expMonth: '**',
+              expYear: '**',
               holderName: savedCard.cardholderName || user.fullName || 'Authorized Customer',
             }
           : null,
@@ -361,8 +361,8 @@ export async function getRevealedPaymentMethod(req, res) {
         brand: pm.cardBrand,
         fullNumber: fullCardNumber,
         last4: pm.last4,
-        expMonth: pm.expMonth,
-        expYear: expYear2Digit,
+        expMonth: '**',
+        expYear: '**',
         holderName: pm.cardholderName,
       },
     });

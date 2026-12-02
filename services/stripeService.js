@@ -99,13 +99,15 @@ export function isStripeLiveMode() {
   return key.startsWith('sk_live_') || key.startsWith('rk_live_');
 }
 
-export function encodeStripePaymentMethodRef({ stripeCustomerId, stripePaymentMethodId }) {
+export function encodeStripePaymentMethodRef({ stripeCustomerId, stripePaymentMethodId, expMonth = null, expYear = null }) {
   if (!stripePaymentMethodId) return '';
   return encryptSensitive(
     JSON.stringify({
       type: 'stripe_pm',
       stripeCustomerId: stripeCustomerId || null,
       stripePaymentMethodId,
+      ...(expMonth ? { expMonth: String(expMonth) } : {}),
+      ...(expYear ? { expYear: String(expYear) } : {}),
     })
   );
 }
@@ -120,6 +122,8 @@ export function decodeStripePaymentMethodRef(encryptedCardNumber) {
       return {
         stripeCustomerId: parsed.stripeCustomerId || null,
         stripePaymentMethodId: parsed.stripePaymentMethodId,
+        expMonth: parsed.expMonth || null,
+        expYear: parsed.expYear || null,
       };
     }
   } catch (_) {
