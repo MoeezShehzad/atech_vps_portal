@@ -16,6 +16,7 @@ export interface User {
   phone?: string;
   address?: string;
   city?: string;
+  state?: string;
   postalCode?: string;
   zip?: string;
   postal_code?: string;

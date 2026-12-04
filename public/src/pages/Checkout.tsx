@@ -236,6 +236,24 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
     }
   }, [customerInfo.country, countriesList.length]);
 
+  // Auto-load cities for a pre-filled State / Province once provincesList is available
+  useEffect(() => {
+    if (provincesList.length > 0 && customerInfo.state) {
+      const matchedProvince = provincesList.find(
+        (p) =>
+          p.name.toLowerCase() === customerInfo.state.trim().toLowerCase() ||
+          (p.code && p.code.toLowerCase() === customerInfo.state.trim().toLowerCase())
+      );
+      if (matchedProvince?.id) {
+        fetchCities(
+          matchedProvince.id,
+          matchedProvince.countryCode || selectedCountryCode,
+          matchedProvince.code
+        );
+      }
+    }
+  }, [provincesList, customerInfo.state, selectedCountryCode]);
+
   // Pre-fill fields whenever the authenticated user is loaded
   useEffect(() => {
     if (user) {
@@ -249,12 +267,40 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
         phone: u.phone || '',
         address: u.address || '',
         city: u.city || '',
-        state: u.state || '',
+        state: u.state || prev.state || '',
         zip: u.postalCode || '',
         country: u.country || 'United States',
       }));
     }
   }, [user]);
+
+  // Fetch freshest profile from /users/me on mount so State / Province & location details are always in sync
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    apiCall('/users/me', { method: 'GET' })
+      .then((profile) => {
+        if (!active || !profile) return;
+        const p = profile.user || profile;
+        const nameParts = p.fullName ? String(p.fullName).split(' ') : ['', ''];
+        setCustomerInfo((prev) => ({
+          ...prev,
+          firstName: nameParts[0] || prev.firstName,
+          lastName: nameParts.slice(1).join(' ') || prev.lastName,
+          email: p.email || prev.email,
+          phone: p.phone ?? prev.phone,
+          address: p.address ?? prev.address,
+          city: p.city ?? prev.city,
+          state: p.state ?? prev.state,
+          zip: p.postalCode ?? prev.zip,
+          country: p.country || prev.country || 'United States',
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   const [savedPaymentMethod, setSavedPaymentMethod] = useState<{
     methodId: number;
