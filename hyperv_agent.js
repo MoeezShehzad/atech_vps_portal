@@ -11,6 +11,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { Client as SSHClient } from 'ssh2';
 import net from 'net';
+import vmLogger from './lib/vmLogger.js';
 
 
 const __filename = fileURLToPath(import.meta.url);
@@ -188,8 +189,24 @@ sudo chmod 600 /root/.ssh/authorized_keys
   });
 }
 
+// Map Hyper-V PowerShell scripts to per-VM log categories (read-only polls are excluded to avoid log spam)
+const SCRIPT_LOG_MAP = {
+  'Create-VPS.ps1': { category: 'provisioning', action: 'VM_CREATE' },
+  'Destroy-VPS.ps1': { category: 'lifecycle', action: 'VM_DESTROY' },
+  'Power-VPS.ps1': { category: 'lifecycle', action: 'VM_POWER' },
+  'Resize-VPS.ps1': { category: 'provisioning', action: 'VM_RESIZE' },
+  'Snapshot-VPS.ps1': { category: 'provisioning', action: 'VM_SNAPSHOT' },
+  'Create-Volume.ps1': { category: 'provisioning', action: 'VOLUME_CREATE' },
+  'Attach-Volume.ps1': { category: 'provisioning', action: 'VOLUME_ATTACH' },
+  'Detach-Volume.ps1': { category: 'provisioning', action: 'VOLUME_DETACH' },
+  'Resize-Volume.ps1': { category: 'provisioning', action: 'VOLUME_RESIZE' },
+  'Delete-Volume.ps1': { category: 'provisioning', action: 'VOLUME_DELETE' },
+  'Clone-Volume.ps1': { category: 'provisioning', action: 'VOLUME_CLONE' },
+};
+
 function runPowerShell(scriptName, params = {}) {
   return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
     const scriptPath = path.join(SCRIPTS_DIR, scriptName);
     const paramList = Object.entries(params)
       .filter(([_, v]) => v !== undefined && v !== null)
@@ -197,16 +214,44 @@ function runPowerShell(scriptName, params = {}) {
       .join(' ');
 
     const cmd = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${scriptPath}" ${paramList}`;
-    console.log(`[AGENT EXEC] ${cmd}`);
+    const safeParams = vmLogger.redactSensitive(params);
+    console.log(`[AGENT EXEC] ${scriptName}`, JSON.stringify(safeParams));
+
+    const logMeta = SCRIPT_LOG_MAP[scriptName];
+    const targetVmName = params.VMName || '';
+    const isReadOnlySnapshotList = scriptName === 'Snapshot-VPS.ps1' && String(params.Action || '').toUpperCase() === 'LIST';
 
     exec(cmd, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const durationMs = Date.now() - startedAt;
       console.log(`[AGENT STDOUT]\n${stdout}`);
       if (stderr) console.warn(`[AGENT STDERR]\n${stderr}`);
 
       if (err) {
         console.error(`[AGENT ERROR] ${err.message}`);
+        if (logMeta && targetVmName && !isReadOnlySnapshotList) {
+          vmLogger.appendVmLog(targetVmName, logMeta.category, {
+            level: 'ERROR',
+            action: params.Action ? `${logMeta.action}_${String(params.Action).toUpperCase()}` : logMeta.action,
+            status: 'FAILED',
+            durationMs,
+            details: { script: scriptName, params: safeParams },
+            error: err.message,
+          });
+        }
         return reject({ error: err.message, stderr, stdout });
       }
+
+      const recordSuccess = (parsedResult) => {
+        if (logMeta && targetVmName && !isReadOnlySnapshotList) {
+          vmLogger.appendVmLog(targetVmName, logMeta.category, {
+            level: 'INFO',
+            action: params.Action ? `${logMeta.action}_${String(params.Action).toUpperCase()}` : logMeta.action,
+            status: 'SUCCESS',
+            durationMs,
+            details: { script: scriptName, params: safeParams, resultStatus: parsedResult?.Status || parsedResult?.status || 'SUCCESS' },
+          });
+        }
+      };
 
       // Try parsing JSON from script output (lines from bottom up)
       const lines = stdout.trim().split(/\r?\n/);
@@ -214,19 +259,25 @@ function runPowerShell(scriptName, params = {}) {
         const line = lines[i].trim();
         if ((line.startsWith('{') && line.endsWith('}')) || (line.startsWith('[') && line.endsWith(']'))) {
           try {
-            return resolve(JSON.parse(line));
+            const parsed = JSON.parse(line);
+            recordSuccess(parsed);
+            return resolve(parsed);
           } catch (e) {}
         }
       }
       try {
         const jsonMatch = stdout.match(/(\[[\s\S]*\]|\{[\s\S]*\})/);
         if (jsonMatch) {
-          return resolve(JSON.parse(jsonMatch[0]));
+          const parsed = JSON.parse(jsonMatch[0]);
+          recordSuccess(parsed);
+          return resolve(parsed);
         }
       } catch (e) {
         // Fall back to raw output
       }
-      resolve({ status: 'SUCCESS', output: stdout });
+      const fallbackRes = { status: 'SUCCESS', output: stdout };
+      recordSuccess(fallbackRes);
+      resolve(fallbackRes);
     });
   });
 }
@@ -309,6 +360,41 @@ setTimeout(() => {
   triggerBackgroundBulkStatusRefresh();
 }, 1500);
 
+const anomalyThrottleMap = new Map();
+
+function checkAndLogMetricAnomalies(vmName, metrics) {
+  if (!vmName || !metrics || typeof metrics !== 'object') return;
+  const cpuPct = Number(metrics.CPUUsage ?? metrics.cpuUsage ?? metrics.cpuPercent ?? 0);
+  const ramPct = Number(metrics.MemoryUsagePercent ?? metrics.ramPercent ?? 0);
+  const now = Date.now();
+  const COOLDOWN_MS = 10 * 60 * 1000; // Log at most once every 10 minutes per VM/type
+
+  if (cpuPct >= 95) {
+    const key = `${vmName.toLowerCase()}:cpu`;
+    if (now - (anomalyThrottleMap.get(key) || 0) > COOLDOWN_MS) {
+      anomalyThrottleMap.set(key, now);
+      vmLogger.appendVmLog(vmName, 'anomalies', {
+        level: 'WARN',
+        action: 'HIGH_CPU_ANOMALY',
+        status: 'ALERT',
+        details: { cpuPercent: cpuPct, ramPercent: ramPct, threshold: 95 },
+      });
+    }
+  }
+  if (ramPct >= 95) {
+    const key = `${vmName.toLowerCase()}:ram`;
+    if (now - (anomalyThrottleMap.get(key) || 0) > COOLDOWN_MS) {
+      anomalyThrottleMap.set(key, now);
+      vmLogger.appendVmLog(vmName, 'anomalies', {
+        level: 'WARN',
+        action: 'HIGH_MEMORY_ANOMALY',
+        status: 'ALERT',
+        details: { cpuPercent: cpuPct, ramPercent: ramPct, threshold: 95 },
+      });
+    }
+  }
+}
+
 async function getCachedMetrics(vmName) {
   const now = Date.now();
   const cached = metricsCache.get(vmName.toLowerCase());
@@ -317,6 +403,7 @@ async function getCachedMetrics(vmName) {
   }
   const result = await runPowerShell('Get-Metrics.ps1', { VMName: vmName });
   metricsCache.set(vmName.toLowerCase(), { data: result, timestamp: Date.now() });
+  checkAndLogMetricAnomalies(vmName, result);
   return result;
 }
 
@@ -730,6 +817,88 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ status: 'SUCCESS', stats: statsMap }));
     }
 
+    // 18. Append Structured Portal/Console/Activity Log to D:\CUSTOMER-VMS\<VMName>\Logs\
+    if (req.method === 'POST' && pathname === '/api/hyperv/logs/append') {
+      const data = await parseJsonBody(req);
+      const {
+        vmName,
+        category = 'activity',
+        level = 'INFO',
+        action = 'EVENT',
+        status = 'SUCCESS',
+        source = 'portal',
+        actorRole = 'USER',
+        actor = null,
+        actorIp = null,
+        durationMs = null,
+        details = null,
+        error = null,
+      } = data;
+      if (!vmName) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'vmName is required' }));
+      }
+      // Respond immediately and flush to disk asynchronously so dashboard/portal calls have 0ms logging overhead
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'SUCCESS', queued: true }));
+      setImmediate(() => {
+        vmLogger.appendVmLog(vmName, category, {
+          level,
+          action,
+          status,
+          source,
+          actorRole,
+          actor,
+          actorIp,
+          durationMs,
+          details,
+          error,
+        });
+      });
+      return;
+    }
+
+    // 19. Read Per-VM Structured Logs (Active D:\CUSTOMER-VMS\<VMName>\Logs\ + optional E:\ archives)
+    if (req.method === 'GET' && pathname === '/api/hyperv/logs') {
+      const vmName = url.searchParams.get('vmName') || '';
+      const category = url.searchParams.get('category') || 'all';
+      const level = url.searchParams.get('level') || '';
+      const search = url.searchParams.get('search') || '';
+      const limit = Number(url.searchParams.get('limit') || 100);
+      const includeArchived = url.searchParams.get('includeArchived') === 'true';
+
+      if (!vmName) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'vmName query param is required' }));
+      }
+
+      const result = vmLogger.readVmLogs(vmName, { category, level, search, limit, includeArchived });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ status: 'SUCCESS', ...result }));
+    }
+
+    // 20. Query Windows Hyper-V Event Logs (VMMS-Admin & Worker-Admin) for a VM
+    if (req.method === 'GET' && pathname === '/api/hyperv/logs/host-events') {
+      const vmName = url.searchParams.get('vmName') || '';
+      const hours = Number(url.searchParams.get('hours') || 24);
+      const maxEvents = Number(url.searchParams.get('limit') || 100);
+      const result = await runPowerShell('Get-VMHostEvents.ps1', {
+        VMName: vmName,
+        Hours: hours,
+        MaxEvents: maxEvents,
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify(result));
+    }
+
+    // 21. Host Log Disk Guard & Storage Health (D:\ and E:\)
+    if (req.method === 'GET' && pathname === '/api/hyperv/logs/disk-health') {
+      const force = url.searchParams.get('fresh') === 'true';
+      const health = vmLogger.getDiskHealth(force);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ status: 'SUCCESS', ...health }));
+    }
+
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Endpoint not found' }));
   } catch (error) {
@@ -747,8 +916,29 @@ server.listen(PORT, HOST, () => {
   console.log(`[HYPER-V AGENT] Master Template Path: ${DEFAULT_TEMPLATE}`);
   console.log(`================================================================`);
 
+  vmLogger.appendSystemLog({
+    level: 'INFO',
+    action: 'AGENT_STARTED',
+    status: 'SUCCESS',
+    details: { port: PORT, diskHealth: vmLogger.getDiskHealth(true) },
+  });
+
+  // Automated Log Retention & Disk Guard Maintenance (every 6 hours)
+  setInterval(() => {
+    vmLogger.runRetentionCleanup();
+    const health = vmLogger.getDiskHealth(true);
+    if (health.warning || health.paused) {
+      vmLogger.appendSystemLog({
+        level: health.paused ? 'CRITICAL' : 'WARN',
+        action: 'DISK_GUARD_ALERT',
+        status: health.paused ? 'LOGGING_PAUSED' : 'WARNING',
+        details: health,
+      });
+    }
+  }, 6 * 60 * 60 * 1000);
+
   // Forward localhost:5000 and localhost:5174 to Ubuntu VM for Google OAuth & local portal access
-  const VM_IP = process.env.UBUNTU_VM_IP || '172.25.194.67';
+  const VM_IP = process.env.UBUNTU_VM_IP || '172.24.151.102';
   [5000, 5174].forEach((fwdPort) => {
     try {
       const bridge = net.createServer((socket) => {

@@ -153,9 +153,13 @@ try {
         Write-Output "[GUEST] Windows or ISO template detected - skipping Linux guest configuration."
     }
 
-    # 10. Audit Logging
+    # 10. Audit Logging (Central + Per-VM structured JSONL)
     $LogFile = Join-Path -Path $SystemLogsRoot -ChildPath "provision.log"
     Add-Content -Path $LogFile -Value "$((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')) - Provisioned and started $VMName successfully."
+    $VmLogHelper = Join-Path $PSScriptRoot "Write-VMLog.ps1"
+    if (Test-Path $VmLogHelper) {
+        & $VmLogHelper -VMName $VMName -Category "provisioning" -Level "INFO" -Action "VM_CREATED" -Status "SUCCESS" -Message "Provisioned VM ($CPUCount vCPU, $RAMMB MB RAM, $DiskGB GB Disk, Switch: $SwitchName, VMId: $($VM.Id))" -CustomerVMsRoot $CustomerVMsRoot
+    }
 
     $ResultObj = @{
         Status = "SUCCESS"

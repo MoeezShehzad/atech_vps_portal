@@ -8,6 +8,7 @@ import { sendVerificationEmail, sendPasswordResetEmail } from '../services/email
 import { setupUserTrial } from '../services/trialService.js';
 import { generateAndSendOTP, verifyOTP } from '../services/otpService.js';
 import { autoLinkPendingInvites } from './companyController.js';
+import { recordLoginActivityAsync } from '../services/deviceGeoService.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
 const JWT_SECRET = process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
@@ -31,7 +32,7 @@ export const generateAccessToken = (userId, email, roles) => {
 };
 
 // 2. Generate long-lived Refresh Token (7 days) and save to DB
-export const createAndStoreRefreshToken = async (userId) => {
+export const createAndStoreRefreshTokenWithId = async (userId) => {
   const refreshToken = jwt.sign(
     { userId },
     JWT_REFRESH_SECRET,
@@ -40,7 +41,7 @@ export const createAndStoreRefreshToken = async (userId) => {
 
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-  await prisma.refreshToken.create({
+  const created = await prisma.refreshToken.create({
     data: {
       token: refreshToken,
       userId,
@@ -48,7 +49,12 @@ export const createAndStoreRefreshToken = async (userId) => {
     },
   });
 
-  return refreshToken;
+  return { token: refreshToken, sessionId: created.id };
+};
+
+export const createAndStoreRefreshToken = async (userId) => {
+  const { token } = await createAndStoreRefreshTokenWithId(userId);
+  return token;
 };
 
 // 3. Helper to set HttpOnly Cookie
@@ -256,12 +262,21 @@ export const googleAuthCallback = async (req, res) => {
     await autoLinkPendingInvites(user.userId, user.email);
 
     // 4. Issue Refresh Token in HttpOnly cookie
-    const refreshToken = await createAndStoreRefreshToken(user.userId);
+    const { token: refreshToken, sessionId } = await createAndStoreRefreshTokenWithId(user.userId);
     setRefreshTokenCookie(res, refreshToken);
 
     await prisma.user.update({
       where: { userId: user.userId },
       data: { lastLoginAt: new Date() },
+    });
+
+    // Record Google OAuth login with Device, Browser, OS, Geo-IP & New-Device email check
+    recordLoginActivityAsync({
+      req,
+      user,
+      method: 'Google OAuth',
+      sessionId,
+      success: true,
     });
 
     // 5. Redirect back to Vite frontend securely WITHOUT tokens or PII in URL.
@@ -270,6 +285,36 @@ export const googleAuthCallback = async (req, res) => {
   } catch (error) {
     console.error('Google Callback Processing Error:', error);
     return res.redirect(`${returnTo}/login?error=oauth_failed`);
+  }
+};
+
+// --- CHECK EMAIL AVAILABILITY (For Checkout Guest vs Existing User Detection) ---
+export const checkEmailAvailability = async (req, res) => {
+  try {
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawEmail)) {
+      return res.status(400).json({ exists: false, valid: false, error: 'Please enter a valid email address.' });
+    }
+
+    const existingUser = await prisma.user.findUnique({
+      where: { email: rawEmail },
+      select: { userId: true, provider: true, emailVerified: true, isActive: true },
+    });
+
+    if (!existingUser) {
+      return res.json({ exists: false, valid: true });
+    }
+
+    return res.json({
+      exists: true,
+      valid: true,
+      provider: existingUser.provider || 'LOCAL',
+      emailVerified: Boolean(existingUser.emailVerified),
+      isActive: Boolean(existingUser.isActive),
+    });
+  } catch (err) {
+    console.error('[checkEmailAvailability Error]:', err.message);
+    return res.status(500).json({ exists: false, error: 'Unable to verify email right now.' });
   }
 };
 
@@ -620,22 +665,20 @@ export const login = async (req, res) => {
 
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) {
-      await prisma.securityLog.create({
-        data: {
-          userId: user.userId,
-          action: 'FAILED_LOGIN_ATTEMPT',
-          ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
-          result: 'FAILED',
-          details: `Failed password authentication attempt for user ${user.email}`,
-        },
-      }).catch(() => {});
+      recordLoginActivityAsync({
+        req,
+        user,
+        method: 'Password',
+        success: false,
+        failureReason: `Failed password authentication attempt for ${user.email}`,
+      });
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
 
     const roles = user.userRoles.map((ur) => ur.role.roleName);
 
     const accessToken = generateAccessToken(user.userId, user.email, roles);
-    const refreshToken = await createAndStoreRefreshToken(user.userId);
+    const { token: refreshToken, sessionId } = await createAndStoreRefreshTokenWithId(user.userId);
 
     setRefreshTokenCookie(res, refreshToken);
 
@@ -647,16 +690,14 @@ export const login = async (req, res) => {
     // Auto-link pending team invitations on login
     await autoLinkPendingInvites(user.userId, user.email);
 
-    // Record successful login in security audit trail
-    await prisma.securityLog.create({
-      data: {
-        userId: user.userId,
-        action: 'USER_LOGIN',
-        ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
-        result: 'SUCCESS',
-        details: `Successful web authentication session initialized (${req.headers['user-agent'] || 'Modern Web Browser'})`,
-      },
-    }).catch(() => {});
+    // Record enriched login (Device, Browser, OS, City/Country, Public IP + New-Device alert email)
+    recordLoginActivityAsync({
+      req,
+      user,
+      method: 'Password',
+      sessionId,
+      success: true,
+    });
 
     res.json({
       message: 'Login successful',
@@ -668,6 +709,7 @@ export const login = async (req, res) => {
         phone: user.phone,
         address: user.address,
         city: user.city,
+        state: user.state || null,
         postalCode: user.postalCode,
         country: user.country,
         accountType: user.accountType || 'individual',
@@ -748,6 +790,7 @@ export const refreshTokenHandler = async (req, res) => {
         phone: storedToken.user.phone,
         address: storedToken.user.address,
         city: storedToken.user.city,
+        state: storedToken.user.state || null,
         postalCode: storedToken.user.postalCode,
         country: storedToken.user.country,
         accountType: storedToken.user.accountType || 'individual',
@@ -799,6 +842,7 @@ export const getProfile = async (req, res) => {
         phone: true,
         address: true,
         city: true,
+        state: true,
         postalCode: true,
         country: true,
         accountType: true,

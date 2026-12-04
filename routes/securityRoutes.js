@@ -4,6 +4,9 @@ import {
   getSecurityOverview,
   getAuditLogs,
   revokeAllSessions,
+  getActiveSessions,
+  revokeSingleSession,
+  getLoginHistory,
 } from '../controllers/securityController.js';
 
 const router = express.Router();
@@ -14,5 +17,8 @@ router.use(authenticateToken);
 router.get('/overview', getSecurityOverview);
 router.get('/logs', getAuditLogs);
 router.post('/revoke-sessions', revokeAllSessions);
+router.get('/sessions', getActiveSessions);
+router.delete('/sessions/:sessionId', revokeSingleSession);
+router.get('/login-history', getLoginHistory);
 
 export default router;

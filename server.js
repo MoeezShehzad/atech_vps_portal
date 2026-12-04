@@ -40,6 +40,8 @@ import { setupGuacamoleWebSocket } from './services/guacamoleService.js';
 import { startTicketAutomationWorker } from './services/ticketAutomationService.js';
 import { startTrialAutomationWorker } from './services/trialService.js';
 import { startBillingRetentionWorker } from './services/billingRetentionService.js';
+import { startLogDiskGuardMonitor } from './services/auditLogService.js';
+import httpSecurityLogger from './middleware/httpSecurityLogger.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -114,6 +116,7 @@ app.use(
   })
 );
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(httpSecurityLogger);
 // Static uploads directory serving (Avatars, Organization Logos)
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -258,4 +261,5 @@ server.listen(PORT, () => {
   startTicketAutomationWorker();
   startTrialAutomationWorker();
   startBillingRetentionWorker();
+  startLogDiskGuardMonitor();
 });

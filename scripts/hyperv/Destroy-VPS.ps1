@@ -54,6 +54,28 @@ try {
         Write-Output "[NOTICE] VM '$VMName' not registered in Hyper-V, proceeding with OS storage cleanup."
     }
 
+    # FORENSIC PRESERVATION: Archive per-VM Logs to Synology NAS (E:\SYNOLOGY-LOGS\archived) BEFORE deleting VM directory
+    $ArchivedLogsPath = $null
+    $VMLogsDir = Join-Path -Path $VMDirectory -ChildPath "Logs"
+    if (Test-Path $VMLogsDir) {
+        try {
+            $ArchiveRoot = if (Test-Path "E:\") { "E:\SYNOLOGY-LOGS\archived" } else { "D:\SYSTEM-LOGS\archived-vm-logs" }
+            if (-not (Test-Path $ArchiveRoot)) {
+                New-Item -Path $ArchiveRoot -ItemType Directory -Force | Out-Null
+            }
+            $Stamp = (Get-Date).ToUniversalTime().ToString("yyyyMMdd-HHmmss")
+            $ArchiveZip = Join-Path -Path $ArchiveRoot -ChildPath "${VMName}_${Stamp}.zip"
+            $LogFiles = Get-ChildItem -Path $VMLogsDir -File -ErrorAction SilentlyContinue
+            if ($LogFiles -and $LogFiles.Count -gt 0) {
+                Compress-Archive -Path (Join-Path -Path $VMLogsDir -ChildPath "*") -DestinationPath $ArchiveZip -Force -ErrorAction Stop
+                $ArchivedLogsPath = $ArchiveZip
+                Write-Output "[FORENSIC LOGS] Archived $($LogFiles.Count) VM log file(s) to: $ArchiveZip"
+            }
+        } catch {
+            Write-Warning "[FORENSIC LOGS] Non-fatal warning archiving logs for '$VMName': $_"
+        }
+    }
+
     # Delete ONLY the OS storage folder on D:\ (never touches E:\STORAGE-VOLUMES)
     if (Test-Path $VMDirectory) {
         Write-Output "[CLEANUP] Removing VM OS directory and primary disk: $VMDirectory"
@@ -83,6 +105,7 @@ try {
         Action = "DESTROY"
         VMName = $VMName
         DetachedSecondaryVolumes = $DetachedSecondaryPaths
+        ArchivedLogsPath = $ArchivedLogsPath
         Timestamp = (Get-Date).ToString('o')
     }
 
