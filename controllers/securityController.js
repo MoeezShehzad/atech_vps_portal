@@ -1,4 +1,6 @@
 import prisma from '../lib/prisma.js';
+import { parseSecurityLogMeta, parseUserAgent } from '../services/deviceGeoService.js';
+import { extractClientIp } from '../services/auditLogService.js';
 
 /**
  * 1. GET /api/security/overview
@@ -246,5 +248,190 @@ export async function revokeAllSessions(req, res) {
   } catch (err) {
     console.error('[revokeAllSessions Error]:', err);
     return res.status(500).json({ error: 'Failed to revoke active sessions.' });
+  }
+}
+
+/**
+ * 4. GET /api/security/sessions
+ * Returns all currently active device sessions ("Where You're Logged In")
+ * enriched with Device, Browser, OS, Geo-IP Location, Public IP, and isCurrent badge.
+ */
+export async function getActiveSessions(req, res) {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    const currentCookieToken = req.cookies?.refreshToken || '';
+
+    const [tokens, loginLogs] = await Promise.all([
+      prisma.refreshToken.findMany({
+        where: {
+          userId,
+          isRevoked: false,
+          expiresAt: { gt: new Date() },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+      }),
+      prisma.securityLog.findMany({
+        where: {
+          userId,
+          result: 'SUCCESS',
+          action: { in: ['USER_LOGIN', 'GOOGLE_OAUTH_LOGIN', 'OTP_LOGIN'] },
+        },
+        orderBy: { timestamp: 'desc' },
+        take: 60,
+      }),
+    ]);
+
+    const parsedLogs = loginLogs.map((l) => ({
+      log: l,
+      meta: parseSecurityLogMeta(l),
+    }));
+
+    const currentDeviceFallback = parseUserAgent(req.headers?.['user-agent'] || '');
+    const currentIpFallback = extractClientIp(req) || 'Unknown';
+
+    const sessions = tokens.map((tok) => {
+      const isCurrent = Boolean(currentCookieToken && tok.token === currentCookieToken);
+
+      // Match by exact sessionId first, otherwise closest login within 30 seconds
+      let matched = parsedLogs.find((p) => p.meta.sessionId && p.meta.sessionId === tok.id);
+      if (!matched) {
+        const tokMs = tok.createdAt.getTime();
+        matched = parsedLogs.find((p) => Math.abs(p.log.timestamp.getTime() - tokMs) < 30000);
+      }
+
+      const meta = matched?.meta;
+      return {
+        sessionId: tok.id,
+        isCurrent,
+        createdAt: tok.createdAt,
+        expiresAt: tok.expiresAt,
+        ipAddress: matched?.log?.ipAddress || (isCurrent ? currentIpFallback : 'Unknown'),
+        deviceType: meta?.deviceType || (isCurrent ? currentDeviceFallback.deviceType : 'Desktop'),
+        browser: meta?.browser || (isCurrent ? currentDeviceFallback.browser : 'Web Browser'),
+        os: meta?.os || (isCurrent ? currentDeviceFallback.os : 'Unknown OS'),
+        deviceLabel: meta?.deviceLabel || (isCurrent ? currentDeviceFallback.deviceLabel : 'Web Session'),
+        location: meta?.location || 'Unknown Location',
+        isp: meta?.isp || null,
+        method: meta?.method || 'Password',
+        isNewDevice: Boolean(meta?.isNewDevice),
+      };
+    });
+
+    return res.json({
+      success: true,
+      total: sessions.length,
+      sessions,
+    });
+  } catch (err) {
+    console.error('[getActiveSessions Error]:', err);
+    return res.status(500).json({ error: 'Failed to load active device sessions.' });
+  }
+}
+
+/**
+ * 5. DELETE /api/security/sessions/:sessionId
+ * Revokes a single device session owned by the authenticated user.
+ */
+export async function revokeSingleSession(req, res) {
+  try {
+    const userId = req.user?.userId;
+    const sessionId = String(req.params.sessionId || '').trim();
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    if (!sessionId) return res.status(400).json({ error: 'sessionId is required' });
+
+    const existing = await prisma.refreshToken.findFirst({
+      where: { id: sessionId, userId },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: 'Session not found or already signed out.' });
+    }
+
+    await prisma.refreshToken.update({
+      where: { id: sessionId },
+      data: { isRevoked: true },
+    });
+
+    await prisma.securityLog.create({
+      data: {
+        userId,
+        action: 'SESSION_REVOKED',
+        ipAddress: extractClientIp(req) || 'unknown',
+        result: 'SUCCESS',
+        details: JSON.stringify({
+          sessionId,
+          message: `Signed out individual device session (${sessionId.slice(0, 8)}...)`,
+        }),
+      },
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: 'Device session has been signed out.',
+      sessionId,
+    });
+  } catch (err) {
+    console.error('[revokeSingleSession Error]:', err);
+    return res.status(500).json({ error: 'Failed to revoke session.' });
+  }
+}
+
+/**
+ * 6. GET /api/security/login-history
+ * Returns chronological login attempts (SUCCESS & FAILED) with Device, Browser, OS, City/Country, IP, and Method.
+ */
+export async function getLoginHistory(req, res) {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 100);
+    const filter = String(req.query.filter || 'ALL').toUpperCase(); // ALL | SUCCESS | FAILED
+
+    const where = {
+      userId,
+      action: { in: ['USER_LOGIN', 'GOOGLE_OAUTH_LOGIN', 'OTP_LOGIN', 'FAILED_LOGIN_ATTEMPT'] },
+      ...(filter === 'SUCCESS' || filter === 'FAILED' ? { result: filter } : {}),
+    };
+
+    const rows = await prisma.securityLog.findMany({
+      where,
+      orderBy: { timestamp: 'desc' },
+      take: limit,
+    });
+
+    const history = rows.map((row) => {
+      const meta = parseSecurityLogMeta(row);
+      const d = new Date(row.timestamp);
+      const pad = (n) => String(n).padStart(2, '0');
+      return {
+        id: row.logId.toString(),
+        date: meta.date || `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+        time: meta.time || `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
+        timestamp: row.timestamp,
+        action: row.action,
+        result: row.result,
+        method: meta.method,
+        deviceType: meta.deviceType,
+        browser: meta.browser,
+        os: meta.os,
+        deviceLabel: meta.deviceLabel,
+        location: meta.location,
+        isp: meta.isp || null,
+        ipAddress: row.ipAddress || 'Unknown',
+        isNewDevice: Boolean(meta.isNewDevice),
+      };
+    });
+
+    return res.json({
+      success: true,
+      total: history.length,
+      history,
+    });
+  } catch (err) {
+    console.error('[getLoginHistory Error]:', err);
+    return res.status(500).json({ error: 'Failed to retrieve login history.' });
   }
 }

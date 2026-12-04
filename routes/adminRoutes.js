@@ -49,6 +49,9 @@ import {
   getBroadcastHistory,
   getAdminReports,
   exportAdminReportCSV,
+  getAdminVmLogs,
+  getAdminLogDiskHealth,
+  lookupIpAuditTrail,
 } from '../controllers/adminController.js';
 
 const router = express.Router();
@@ -73,8 +76,11 @@ router.post('/impersonate/:userId', impersonateUser);
 router.get('/fleet/vms', getFleetVMs);
 router.post('/fleet/vms/:vmId/power', adminPowerControl);
 
-// 4. Cluster Audit Trail
+// 4. Cluster Audit Trail & Per-VM Forensic Logs
 router.get('/audit-logs', getAdminAuditLogs);
+router.get('/vms/:vmName/logs', getAdminVmLogs);
+router.get('/logs/disk-health', getAdminLogDiskHealth);
+router.get('/logs/ip-lookup', lookupIpAuditTrail);
 
 // 5. Complete Financial & Payments Management
 router.get('/billing/overview', getAdminBillingOverview);

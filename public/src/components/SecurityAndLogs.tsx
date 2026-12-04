@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { apiCall } from '../services/api';
 import { formatDate } from '../utils/dateFormatter';
+import VmLogsViewer from './VmLogsViewer';
+import LoginDevicesPanel from './LoginDevicesPanel';
 
 interface SecurityOverview {
   securityScore: number;
@@ -519,6 +521,12 @@ export default function SecurityAndLogs() {
           </span>
         </div>
       </div>
+
+      {/* WHERE YOU'RE LOGGED IN (ACTIVE DEVICES) & SIGN-IN HISTORY */}
+      <LoginDevicesPanel />
+
+      {/* PER-VM PHYSICAL & HOST LOGS (COLUMN-WISE EXCEL VIEW) */}
+      <VmLogsViewer />
     </div>
   );
 }

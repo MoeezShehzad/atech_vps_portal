@@ -26,6 +26,7 @@ import {
 import { queryEmailAuditLogs } from '../services/emailAuditService.js';
 import { sanitizeInfrastructureError } from '../lib/errorSanitizer.js';
 import { apiCache } from '../services/cacheService.js';
+import { logVmEvent, extractClientIp } from '../services/auditLogService.js';
 
 /**
  * 1. GET /api/admin/overview
@@ -420,16 +421,32 @@ export async function adminPowerControl(req, res) {
       data: { status: newStatus },
     });
 
-    // Record audit log
+    // Record audit log (DB + Per-VM Excel CSV / Column Table with ADMIN role & Public IP)
+    const adminIp = extractClientIp(req) || 'N/A';
     await prisma.activityLog.create({
       data: {
         userId: req.adminUser.userId,
         vmId: vm.vmId,
         action: `ADMIN_POWER_${action}`,
         status: 'SUCCESS',
-        details: `Administrator ${req.adminUser.email} executed ${action} on VM '${vmTargetName}' owned by ${vm.user?.email || 'N/A'}`,
+        details: `Administrator ${req.adminUser.email} (${adminIp}) executed ${action} on VM '${vmTargetName}' owned by ${vm.user?.email || 'N/A'}`,
       },
     });
+
+    logVmEvent({
+      userId: req.adminUser.userId,
+      vmId: vm.vmId,
+      vmName: vmTargetName,
+      category: 'lifecycle',
+      level: 'WARN',
+      action: `ADMIN_POWER_${action}`,
+      status: 'SUCCESS',
+      actorRole: 'ADMIN',
+      actor: req.adminUser.email,
+      actorIp: adminIp,
+      details: { ownerEmail: vm.user?.email || 'N/A', newStatus },
+      skipDb: true,
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -2353,6 +2370,137 @@ export async function exportAdminReportCSV(req, res) {
   } catch (error) {
     console.error('exportAdminReportCSV error:', error);
     res.status(500).json({ error: 'Failed to export CSV report' });
+  }
+}
+
+/**
+ * GET /api/admin/vms/:vmName/logs
+ * Forensic admin view of a VM's active D:\CUSTOMER-VMS\<VMName>\Logs\,
+ * archived E:\SYNOLOGY-LOGS\archived\ logs, and Windows Hyper-V VMMS events.
+ */
+export async function getAdminVmLogs(req, res) {
+  try {
+    const vmName = String(req.params.vmName || '').trim();
+    if (!vmName) return res.status(400).json({ error: 'vmName is required' });
+
+    const category = String(req.query.category || 'all');
+    const level = String(req.query.level || '');
+    const search = String(req.query.search || '');
+    const limit = Math.min(Math.max(Number(req.query.limit || 200), 1), 1000);
+    const includeArchived = req.query.includeArchived !== 'false';
+    const includeHostEvents = req.query.includeHostEvents === 'true';
+    const hours = Number(req.query.hours || 24);
+
+    const [fileLogs, hostEvents, dbVm] = await Promise.all([
+      hypervService
+        .getVmLogs(vmName, { category, level, search, limit, includeArchived })
+        .catch((err) => ({ logs: [], total: 0, error: err.message })),
+      includeHostEvents
+        ? hypervService.getVmHostEvents(vmName, { hours, limit: 100 }).catch(() => ({ events: [] }))
+        : Promise.resolve({ events: [] }),
+      prisma.virtualMachine
+        .findFirst({
+          where: { vmName },
+          select: { vmId: true, vmName: true, status: true, userId: true },
+        })
+        .catch(() => null),
+    ]);
+
+    return res.json({
+      success: true,
+      vmName,
+      vmRecord: dbVm,
+      total: fileLogs?.total || 0,
+      logs: fileLogs?.logs || [],
+      hostEvents: hostEvents?.events || [],
+    });
+  } catch (error) {
+    console.error('getAdminVmLogs error:', error);
+    return res.status(500).json({ error: 'Failed to fetch forensic VM logs' });
+  }
+}
+
+/**
+ * GET /api/admin/logs/disk-health
+ * Monitor Host Disk Guard status for D:\ (VM storage/logs) and E:\ (NAS archives).
+ */
+export async function getAdminLogDiskHealth(req, res) {
+  try {
+    const fresh = req.query.fresh === 'true';
+    const health = await hypervService.getLogDiskHealth(fresh);
+    return res.json({ success: true, ...health });
+  } catch (error) {
+    console.error('getAdminLogDiskHealth error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve host log disk health' });
+  }
+}
+
+/**
+ * GET /api/admin/logs/ip-lookup?ip=x.x.x.x
+ * Instant DMCA / Abuse / Law Enforcement IP attribution lookup across IPPool,
+ * VirtualMachines, Security_Logs, and Activity_Logs.
+ */
+export async function lookupIpAuditTrail(req, res) {
+  try {
+    const ip = String(req.query.ip || '').trim();
+    if (!ip) return res.status(400).json({ error: 'ip query parameter is required' });
+
+    const [ipPoolMatches, vmMatches, securityMatches, activityMatches] = await Promise.all([
+      prisma.iPPool.findMany({
+        where: { ipAddress: ip },
+        include: {
+          assignedVm: {
+            select: {
+              vmId: true,
+              vmName: true,
+              status: true,
+              createdAt: true,
+              user: { select: { userId: true, email: true, fullName: true } },
+            },
+          },
+        },
+      }),
+      prisma.virtualMachine.findMany({
+        where: {
+          ipPool: { some: { ipAddress: ip } },
+        },
+        select: {
+          vmId: true,
+          vmName: true,
+          status: true,
+          createdAt: true,
+          user: { select: { userId: true, email: true, fullName: true } },
+          ipPool: { select: { ipAddress: true, ipType: true, status: true } },
+        },
+      }),
+      prisma.securityLog.findMany({
+        where: { ipAddress: ip },
+        orderBy: { timestamp: 'desc' },
+        take: 100,
+        include: { user: { select: { userId: true, email: true, fullName: true } } },
+      }),
+      prisma.activityLog.findMany({
+        where: { details: { contains: ip } },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: {
+          user: { select: { userId: true, email: true, fullName: true } },
+          vm: { select: { vmId: true, vmName: true, status: true } },
+        },
+      }),
+    ]);
+
+    return res.json({
+      success: true,
+      ip,
+      ipPoolMatches,
+      vmMatches,
+      securityMatches,
+      activityMatches,
+    });
+  } catch (error) {
+    console.error('lookupIpAuditTrail error:', error);
+    return res.status(500).json({ error: 'Failed to execute IP audit lookup' });
   }
 }
 

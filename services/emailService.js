@@ -1621,6 +1621,57 @@ export async function sendTeamInvitationEmail({
   }
 }
 
+/**
+ * Security Alert: Unrecognized Device or Location Sign-In Notification
+ */
+export async function sendNewDeviceLoginEmail({
+  email,
+  fullName = 'Customer',
+  deviceLabel = 'Unknown Device',
+  deviceType = 'Desktop',
+  location = 'Unknown Location',
+  ipAddress = 'Unknown IP',
+  method = 'Password',
+  date = '',
+  time = '',
+}) {
+  const securityUrl = `${APP_URL}/dashboard?tab=security`;
+  const html = wrapEmailTemplate({
+    title: 'New Sign-In Detected on Your Account',
+    subtitle: `Hi ${escapeHtml(fullName)},`,
+    categoryBadge: 'Security Alert',
+    contentHtml: `
+      <p style="margin-top:0;">We noticed a sign-in to your <strong>ATC Cloud</strong> account from a new device or location.</p>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:20px 0;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;color:#0f172a;">
+          <tr><td style="padding:5px 0;color:#64748b;width:130px;"><strong>Device:</strong></td><td>${escapeHtml(deviceLabel)} (${escapeHtml(deviceType)})</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Location:</strong></td><td>${escapeHtml(location)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>IP Address:</strong></td><td style="font-family:monospace;">${escapeHtml(ipAddress)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Method:</strong></td><td>${escapeHtml(method)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Date &amp; Time:</strong></td><td style="font-family:monospace;">${escapeHtml(date)} ${escapeHtml(time)}</td></tr>
+        </table>
+      </div>
+      <p style="font-size:13px;color:#475569;">If this was you, you can safely ignore this message. If you don&apos;t recognize this activity, click below immediately to <strong>revoke this device session</strong> and update your password.</p>
+    `,
+    ctaText: 'Review Active Devices & Security Logs',
+    ctaUrl: securityUrl,
+  });
+
+  try {
+    const info = await transporterAlerts.sendMail({
+      from: `"ATC Cloud Security" <${ALERTS_EMAIL}>`,
+      to: email,
+      subject: `Security Alert: New sign-in from ${deviceLabel} (${location})`,
+      html,
+    });
+    console.log(`[Security Alert] New-device login email sent to ${email} (ID: ${info.messageId})`);
+    return { success: true, messageId: info.messageId };
+  } catch (err) {
+    console.error(`[Security Alert Error] New-device email failed for ${email}:`, err.message);
+    return { success: false, error: err.message };
+  }
+}
+
 export default {
   transporterSupport,
   transporterNoReply,

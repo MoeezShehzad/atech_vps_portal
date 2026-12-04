@@ -30,6 +30,7 @@ import {
   getVMFirewall,
   addVMFirewallRule,
   deleteVMFirewallRule,
+  getVMLogs,
 } from '../controllers/vmController.js';
 
 const router = express.Router();
@@ -91,5 +92,8 @@ router.patch('/:id/toggle-backups', toggleVMBackups);
 router.get('/:id/firewall', getVMFirewall);
 router.post('/:id/firewall/rules', addVMFirewallRule);
 router.delete('/:id/firewall/rules/:ruleId', deleteVMFirewallRule);
+
+// 14. Unified VM Activity, Provisioning, Lifecycle & Console Logs
+router.get('/:id/logs', getVMLogs);
 
 export default router;

@@ -51,15 +51,20 @@ class HyperVService {
   constructor() {
     this.activeHost = PRIMARY_HOST;
     this.lastHostCheck = 0;
+    this.lastOfflineCheck = 0;
   }
 
   /**
-   * Fast pre-flight check to verify which host agent is reachable.
-   * Prevents long hangs if the host agent is offline.
+   * Fast parallel pre-flight check to verify which host agent is reachable.
+   * Uses parallel Promise.any + 5s offline backoff so dashboard NEVER hangs if agent restarts.
    */
   async findReachableHost(forceCheck = false) {
-    if (!forceCheck && this.activeHost && Date.now() - this.lastHostCheck < 15000) {
+    const now = Date.now();
+    if (!forceCheck && this.activeHost && now - this.lastHostCheck < 15000) {
       return this.activeHost;
+    }
+    if (!forceCheck && this.lastOfflineCheck && now - this.lastOfflineCheck < 5000) {
+      return null;
     }
 
     const dynGw = getLinuxDefaultGateway();
@@ -69,23 +74,27 @@ class HyperVService {
       this.activeHost,
       dynGwUrl,
       ...HOST_CANDIDATES.filter((h) => h !== this.activeHost)
-    ].filter(Boolean);
+    ].filter((v, i, a) => v && a.indexOf(v) === i);
 
-    for (const host of candidates) {
-      try {
-        const ping = await fetch(`${host}/health`, {
-          method: 'GET',
-          signal: AbortSignal.timeout(1800),
-        });
-        if (ping.ok) {
-          this.activeHost = host;
-          this.lastHostCheck = Date.now();
+    try {
+      const winner = await Promise.any(
+        candidates.map(async (host) => {
+          const ping = await fetch(`${host}/health`, {
+            method: 'GET',
+            signal: AbortSignal.timeout(1000),
+          });
+          if (!ping.ok) throw new Error('not ok');
           return host;
-        }
-      } catch (_) {}
+        })
+      );
+      this.activeHost = winner;
+      this.lastHostCheck = Date.now();
+      this.lastOfflineCheck = 0;
+      return winner;
+    } catch (_) {
+      this.lastOfflineCheck = Date.now();
+      return null;
     }
-
-    return null;
   }
 
   async isHostReachable(forceCheck = false) {
@@ -423,6 +432,61 @@ class HyperVService {
    */
   async getVolumeStats(paths = []) {
     return await this.dispatchToHost('/api/hyperv/volumes/stats', 'POST', { paths });
+  }
+
+  /**
+   * Ship a sanitized structured log entry to D:\CUSTOMER-VMS\<vmName>\Logs\<category>.jsonl
+   * Non-throwing best-effort helper so logging never interrupts user workflows.
+   */
+  async appendVmLog(payload) {
+    try {
+      if (!payload || !payload.vmName) return { status: 'SKIPPED' };
+      const host = await this.findReachableHost();
+      if (!host) return { status: 'OFFLINE_SKIPPED' };
+      const res = await fetch(`${host}/api/hyperv/logs/append`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(1500),
+      });
+      return res.ok ? await res.json().catch(() => ({ status: 'SUCCESS' })) : { status: 'SKIPPED' };
+    } catch (_) {
+      return { status: 'OFFLINE_SKIPPED' };
+    }
+  }
+
+  /**
+   * Read per-VM structured JSONL logs from the Windows Hyper-V host.
+   */
+  async getVmLogs(vmName, { category = 'all', level = '', search = '', limit = 100, includeArchived = false } = {}) {
+    const qs = new URLSearchParams({
+      vmName: String(vmName || ''),
+      category: String(category || 'all'),
+      level: String(level || ''),
+      search: String(search || ''),
+      limit: String(limit || 100),
+      includeArchived: includeArchived ? 'true' : 'false',
+    });
+    return await this.dispatchToHost(`/api/hyperv/logs?${qs.toString()}`, 'GET');
+  }
+
+  /**
+   * Fetch Windows Event Log entries (VMMS-Admin / Worker-Admin) for a VM.
+   */
+  async getVmHostEvents(vmName = '', { hours = 24, limit = 100 } = {}) {
+    const qs = new URLSearchParams({
+      vmName: String(vmName || ''),
+      hours: String(hours || 24),
+      limit: String(limit || 100),
+    });
+    return await this.dispatchToHost(`/api/hyperv/logs/host-events?${qs.toString()}`, 'GET');
+  }
+
+  /**
+   * Fetch Disk Guard & storage health for D:\ (VMs/Logs) and E:\ (NAS Archive).
+   */
+  async getLogDiskHealth(fresh = false) {
+    return await this.dispatchToHost(`/api/hyperv/logs/disk-health?fresh=${fresh ? 'true' : 'false'}`, 'GET');
   }
 }
 

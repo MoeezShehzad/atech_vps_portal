@@ -15,7 +15,7 @@ import {
   sendVmFailureAlertToSupport
 } from '../services/emailService.js';
 import firewallService from '../services/firewallService.js';
-import { generateGuacamoleToken, buildRdpConnectionPayload } from '../services/guacamoleService.js';
+import { generateGuacamoleToken, registerGuacamoleTicket, buildRdpConnectionPayload } from '../services/guacamoleService.js';
 import { registerConsoleTicket } from '../services/terminalService.js';
 import { sanitizeInfrastructureError } from '../lib/errorSanitizer.js';
 import { autoExpandPrimaryOsFilesystem, getPlanNasQuota, autoFormatAndMountOnGuest } from './volumeController.js';
@@ -1584,19 +1584,6 @@ export async function getConsoleSession(req, res) {
       return null;
     };
 
-    // Fast path: if DB already has a valid IP, issue the ticket immediately (0ms wait)
-    // and refresh Hyper-V IP in the background so startup doesn't stall for 2-6 seconds.
-    if (targetIp) {
-      refreshLiveGuestIp().catch(() => {});
-    } else {
-      const liveIp = await refreshLiveGuestIp();
-      if (liveIp) targetIp = liveIp;
-    }
-
-    if (!targetIp) {
-      targetIp = '192.168.2.192'; // Fallback to verified local guest IP if momentarily polling
-    }
-
     const osFamily = (vm.image?.osFamily || '').toLowerCase();
     const imageName = (vm.image?.name || '').toLowerCase();
     const templatePath = (vm.image?.templatePath || '').toLowerCase();
@@ -1609,6 +1596,19 @@ export async function getConsoleSession(req, res) {
       adminUser === 'user'
     );
 
+    // For Windows (Guacamole RDP), always await the live Hyper-V IP before baking it into guacToken
+    // (Guacamole has no SSH-style IP retry loop). For Linux SSH, use the 0ms fast path if DB has a valid IP.
+    if (isWindows || !targetIp) {
+      const liveIp = await refreshLiveGuestIp();
+      if (liveIp) targetIp = liveIp;
+    } else {
+      refreshLiveGuestIp().catch(() => {});
+    }
+
+    if (!targetIp) {
+      targetIp = '192.168.2.192'; // Fallback to verified local guest IP if momentarily polling
+    }
+
     if (isWindows) {
       const rdpPayload = buildRdpConnectionPayload({
         ip: targetIp,
@@ -1616,6 +1616,7 @@ export async function getConsoleSession(req, res) {
         password: decryptVmPassword(vm.adminPassword) || '',
       });
       const guacToken = generateGuacamoleToken(rdpPayload);
+      const guacShortTicket = registerGuacamoleTicket(guacToken);
 
       await prisma.securityLog.create({
         data: {
@@ -1642,8 +1643,8 @@ export async function getConsoleSession(req, res) {
       return res.json({
         success: true,
         isWindows: true,
-        token: guacToken,
-        ticket: guacToken,
+        token: guacShortTicket,
+        ticket: guacShortTicket,
         vmId,
         vmName: vm.vmName,
         ip: targetIp,

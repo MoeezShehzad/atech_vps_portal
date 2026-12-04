@@ -15,6 +15,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
+import AdminForensicLogsPanel from '../components/AdminForensicLogsPanel';
 import AdminNotificationCenter from '../components/AdminNotificationCenter';
 import {
   Server,
@@ -746,6 +747,11 @@ export default function AdminDashboard() {
       doc.text(`$${total.toFixed(2)}`, 185, y + 4, { align: 'right' });
 
       // Footer
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(primaryBlue[0], primaryBlue[1], primaryBlue[2]);
+      doc.text('Link to Terms of Contract: https://www.atechconsult.com/Terms&Conditions', 105, 269, { align: 'center' });
+
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
@@ -4081,6 +4087,8 @@ export default function AdminDashboard() {
         )}
 
         {activeTab === 'audit' && (
+          <div className="space-y-6">
+          <AdminForensicLogsPanel />
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
             <div className="p-5 border-b border-slate-100 dark:border-slate-800">
               <h3 className="font-bold text-slate-900 dark:text-white text-base font-poppins">
@@ -4115,6 +4123,7 @@ export default function AdminDashboard() {
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         )}
 

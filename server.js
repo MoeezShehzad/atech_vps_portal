@@ -41,6 +41,8 @@ import { startTicketAutomationWorker } from './services/ticketAutomationService.
 import { startTrialAutomationWorker } from './services/trialService.js';
 import { startBillingRetentionWorker } from './services/billingRetentionService.js';
 import { UPLOADS_DIR } from './middleware/uploadMiddleware.js';
+import { startLogDiskGuardMonitor } from './services/auditLogService.js';
+import httpSecurityLogger from './middleware/httpSecurityLogger.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -115,6 +117,7 @@ app.use(
   })
 );
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(httpSecurityLogger);
 // Static uploads directory serving (Avatars, Organization Logos)
 // Resolves automatically to UPLOADS_DIR env -> /u003/portal_uploads (prod NFS) -> ./uploads (local)
 if (!fs.existsSync(UPLOADS_DIR)) {
@@ -258,4 +261,5 @@ server.listen(PORT, () => {
   startTicketAutomationWorker();
   startTrialAutomationWorker();
   startBillingRetentionWorker();
+  startLogDiskGuardMonitor();
 });
