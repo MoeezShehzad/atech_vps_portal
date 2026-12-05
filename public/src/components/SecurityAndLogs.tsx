@@ -23,6 +23,7 @@ import { apiCall } from '../services/api';
 import { formatDate } from '../utils/dateFormatter';
 import VmLogsViewer from './VmLogsViewer';
 import LoginDevicesPanel from './LoginDevicesPanel';
+import TeamAuditFeed from './TeamAuditFeed';
 
 interface SecurityOverview {
   securityScore: number;
@@ -527,6 +528,9 @@ export default function SecurityAndLogs() {
 
       {/* PER-VM PHYSICAL & HOST LOGS (COLUMN-WISE EXCEL VIEW) */}
       <VmLogsViewer />
+
+      {/* TEAM & ORGANIZATION AUDIT FEED + MONTHLY COMPLIANCE REPORT */}
+      <TeamAuditFeed />
     </div>
   );
 }

@@ -1068,3 +1068,315 @@ export const deleteCompanyLogo = async (req, res) => {
     return res.status(500).json({ error: 'Failed to remove company logo.' });
   }
 };
+
+// ==============================================================================
+// TEAM & ORGANIZATION AUDIT FEED + MONTHLY COMPLIANCE REPORT EXPORT
+// ==============================================================================
+
+function formatOrgLogDateTime(dt) {
+  const d = new Date(dt || Date.now());
+  const pad = (n) => String(n).padStart(2, '0');
+  return {
+    date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`,
+    time: `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`,
+    timestamp: d.toISOString(),
+  };
+}
+
+function parseDetailsAndIp(rawDetails, fallbackIp = 'N/A') {
+  if (!rawDetails) return { text: '-', ip: fallbackIp || 'N/A' };
+  const s = String(rawDetails).trim();
+  if (s.startsWith('{') && s.endsWith('}')) {
+    try {
+      const obj = JSON.parse(s);
+      const ip = obj.actorIp || obj.ipAddress || obj.publicIp || fallbackIp || 'N/A';
+      if (obj.message && typeof obj.message === 'string') {
+        const loc = obj.location ? ` (${obj.location})` : '';
+        return { text: `${obj.message}${loc}`, ip };
+      }
+      const skip = new Set(['date', 'time', 'actorRole', 'actor', 'actorIp', 'fingerprint', 'sessionId', 'userAgent']);
+      const parts = Object.entries(obj)
+        .filter(([k, v]) => !skip.has(k) && v !== null && v !== undefined && v !== '')
+        .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`);
+      return { text: parts.join(' • ') || '-', ip };
+    } catch (_) {}
+  }
+  return { text: s, ip: fallbackIp || 'N/A' };
+}
+
+async function buildOrganizationAuditDataset(userId, { memberId = 'all', vmId = 'all', month = '', search = '', limit = 200 } = {}) {
+  const org = await getOrCreateUserOrg(userId);
+  if (!org) return null;
+
+  // Build member roster map: userId -> { userId, fullName, email, role }
+  const memberMap = new Map();
+  if (org.owner) {
+    memberMap.set(org.owner.userId, {
+      userId: org.owner.userId,
+      fullName: org.owner.fullName || org.owner.email,
+      email: org.owner.email,
+      role: 'owner',
+    });
+  }
+  for (const m of org.members || []) {
+    if (m.user && m.status === 'active' && !memberMap.has(m.user.userId)) {
+      memberMap.set(m.user.userId, {
+        userId: m.user.userId,
+        fullName: m.user.fullName || m.email,
+        email: m.user.email || m.email,
+        role: m.role || 'member',
+      });
+    }
+  }
+
+  const allMemberIds = Array.from(memberMap.keys());
+
+  // Fetch all VMs belonging to the organization owner
+  const orgVms = await prisma.virtualMachine.findMany({
+    where: { userId: org.ownerId },
+    select: { vmId: true, vmName: true, status: true },
+    orderBy: { createdAt: 'desc' },
+  });
+  const orgVmIds = orgVms.map((v) => v.vmId);
+
+  // Date window (optional YYYY-MM calendar month for compliance reporting)
+  let dateFilter = {};
+  if (month && /^\d{4}-\d{2}$/.test(month)) {
+    const [yr, mo] = month.split('-').map(Number);
+    const start = new Date(Date.UTC(yr, mo - 1, 1, 0, 0, 0));
+    const end = new Date(Date.UTC(yr, mo, 1, 0, 0, 0));
+    dateFilter = { gte: start, lt: end };
+  }
+
+  const targetMemberId = memberId && memberId !== 'all' ? Number(memberId) : null;
+  const targetVmId = vmId && vmId !== 'all' ? Number(vmId) : null;
+  const userIdsToQuery = targetMemberId && memberMap.has(targetMemberId) ? [targetMemberId] : allMemberIds;
+
+  const activityWhere = {
+    AND: [
+      {
+        OR: [
+          { userId: { in: userIdsToQuery } },
+          ...(orgVmIds.length > 0 && !targetMemberId ? [{ vmId: { in: orgVmIds } }] : []),
+        ],
+      },
+      ...(targetVmId ? [{ vmId: targetVmId }] : []),
+      ...(Object.keys(dateFilter).length > 0 ? [{ createdAt: dateFilter }] : []),
+    ],
+  };
+
+  const securityWhere = {
+    userId: { in: userIdsToQuery },
+    ...(Object.keys(dateFilter).length > 0 ? [{ timestamp: dateFilter }][0] : {}),
+  };
+
+  const takeCap = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+
+  const [activityRows, securityRows] = await Promise.all([
+    prisma.activityLog.findMany({
+      where: activityWhere,
+      orderBy: { createdAt: 'desc' },
+      take: takeCap,
+      include: {
+        user: { select: { userId: true, fullName: true, email: true } },
+        vm: { select: { vmId: true, vmName: true } },
+      },
+    }),
+    targetVmId
+      ? Promise.resolve([])
+      : prisma.securityLog.findMany({
+          where: securityWhere,
+          orderBy: { timestamp: 'desc' },
+          take: takeCap,
+          include: {
+            user: { select: { userId: true, fullName: true, email: true } },
+          },
+        }),
+  ]);
+
+  const combined = [];
+
+  for (const row of activityRows) {
+    const memberInfo = (row.userId && memberMap.get(row.userId)) || null;
+    const dt = formatOrgLogDateTime(row.createdAt);
+    const parsed = parseDetailsAndIp(row.details, 'N/A');
+    combined.push({
+      id: `act-${row.activityId.toString()}`,
+      ...dt,
+      category: row.vmId ? 'VM_OPERATION' : 'WORKSPACE',
+      actorId: row.userId || null,
+      actorName: memberInfo?.fullName || row.user?.fullName || 'System',
+      actorEmail: memberInfo?.email || row.user?.email || 'system',
+      actorRole: (memberInfo?.role || (row.userId ? 'member' : 'system')).toUpperCase(),
+      vmId: row.vmId || null,
+      vmName: row.vm?.vmName || null,
+      action: row.action,
+      status: row.status || 'SUCCESS',
+      publicIp: parsed.ip,
+      details: parsed.text,
+    });
+  }
+
+  for (const row of securityRows) {
+    const memberInfo = (row.userId && memberMap.get(row.userId)) || null;
+    const dt = formatOrgLogDateTime(row.timestamp);
+    const parsed = parseDetailsAndIp(row.details, row.ipAddress || 'N/A');
+    combined.push({
+      id: `sec-${row.logId.toString()}`,
+      ...dt,
+      category: 'SECURITY_AUTH',
+      actorId: row.userId || null,
+      actorName: memberInfo?.fullName || row.user?.fullName || 'Unknown',
+      actorEmail: memberInfo?.email || row.user?.email || 'unknown',
+      actorRole: (memberInfo?.role || 'member').toUpperCase(),
+      vmId: null,
+      vmName: null,
+      action: row.action,
+      status: row.result || 'SUCCESS',
+      publicIp: row.ipAddress || parsed.ip || 'N/A',
+      details: parsed.text,
+    });
+  }
+
+  const lowerSearch = String(search || '').trim().toLowerCase();
+  const filtered = lowerSearch
+    ? combined.filter((item) =>
+        `${item.actorName} ${item.actorEmail} ${item.actorRole} ${item.vmName || ''} ${item.action} ${item.publicIp} ${item.details}`
+          .toLowerCase()
+          .includes(lowerSearch)
+      )
+    : combined;
+
+  filtered.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+  const limited = filtered.slice(0, takeCap);
+  const uniqueActors = new Set(limited.map((l) => l.actorEmail).filter(Boolean)).size;
+
+  return {
+    organization: {
+      orgId: org.orgId,
+      name: org.name,
+    },
+    month: month || 'ALL',
+    members: Array.from(memberMap.values()),
+    vms: orgVms,
+    summary: {
+      totalEvents: filtered.length,
+      vmOperations: filtered.filter((l) => l.category === 'VM_OPERATION').length,
+      loginEvents: filtered.filter((l) => l.category === 'SECURITY_AUTH').length,
+      failedEvents: filtered.filter((l) => String(l.status).toUpperCase() === 'FAILED' || String(l.status).toUpperCase() === 'ERROR').length,
+      uniqueActors,
+    },
+    logs: limited,
+  };
+}
+
+/**
+ * GET /api/company/audit-logs
+ * Team & Organization "Who Touched Which VM" Audit Feed
+ */
+export const getCompanyAuditLogs = async (req, res) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    const dataset = await buildOrganizationAuditDataset(userId, {
+      memberId: req.query.memberId || 'all',
+      vmId: req.query.vmId || 'all',
+      month: req.query.month || '',
+      search: req.query.search || '',
+      limit: Number(req.query.limit || 200),
+    });
+
+    if (!dataset) {
+      return res.json({
+        success: true,
+        hasOrganization: false,
+        organization: null,
+        members: [],
+        vms: [],
+        summary: { totalEvents: 0, vmOperations: 0, loginEvents: 0, failedEvents: 0, uniqueActors: 0 },
+        logs: [],
+      });
+    }
+
+    return res.json({
+      success: true,
+      hasOrganization: true,
+      ...dataset,
+    });
+  } catch (err) {
+    console.error('[getCompanyAuditLogs Error]:', err);
+    return res.status(500).json({ error: 'Failed to load organization audit feed.' });
+  }
+};
+
+/**
+ * GET /api/company/audit-logs/export
+ * 1-Click Monthly Compliance Report Excel CSV download
+ */
+export const exportCompanyAuditCsv = async (req, res) => {
+  try {
+    const userId = req.user?.userId;
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    const dataset = await buildOrganizationAuditDataset(userId, {
+      memberId: req.query.memberId || 'all',
+      vmId: req.query.vmId || 'all',
+      month: req.query.month || '',
+      search: req.query.search || '',
+      limit: 1000,
+    });
+
+    if (!dataset) {
+      return res.status(404).json({ error: 'Organization not found.' });
+    }
+
+    const esc = (v) => `"${String(v ?? '').replace(/\r?\n/g, ' ').replace(/"/g, '""')}"`;
+    const headers = [
+      'Date',
+      'Time',
+      'UTC_Timestamp',
+      'Organization',
+      'Team_Member',
+      'Email',
+      'Workspace_Role',
+      'VM_Name',
+      'Category',
+      'Action',
+      'Status',
+      'Public_IP',
+      'Details',
+    ];
+
+    const lines = [
+      headers.join(','),
+      ...dataset.logs.map((l) =>
+        [
+          esc(l.date),
+          esc(l.time),
+          esc(l.timestamp),
+          esc(dataset.organization.name),
+          esc(l.actorName),
+          esc(l.actorEmail),
+          esc(l.actorRole),
+          esc(l.vmName || 'Account / Workspace'),
+          esc(l.category),
+          esc(l.action),
+          esc(l.status),
+          esc(l.publicIp),
+          esc(l.details),
+        ].join(',')
+      ),
+    ];
+
+    const slug = dataset.organization.name.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const period = dataset.month === 'ALL' ? new Date().toISOString().slice(0, 7) : dataset.month;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${slug}_compliance_audit_${period}.csv"`);
+    return res.send(`\uFEFF${lines.join('\r\n')}`);
+  } catch (err) {
+    console.error('[exportCompanyAuditCsv Error]:', err);
+    return res.status(500).json({ error: 'Failed to export compliance report.' });
+  }
+};

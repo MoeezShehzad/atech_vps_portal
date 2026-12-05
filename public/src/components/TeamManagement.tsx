@@ -21,6 +21,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { apiCall } from '../services/api';
+import TeamAuditFeed from './TeamAuditFeed';
 import { useAuth } from '../context/AuthContext';
 import MediaActionModal, {
   INITIAL_MEDIA_MODAL_STATE,
@@ -1231,6 +1232,11 @@ export default function TeamManagement() {
           </div>
         </div>
       )}
+
+      {/* TEAM & ORGANIZATION AUDIT FEED + MONTHLY COMPLIANCE EXPORT */}
+      <div className="mt-6">
+        <TeamAuditFeed />
+      </div>
 
       {/* Smooth Upload / Delete Processing Popup */}
       <MediaActionModal
