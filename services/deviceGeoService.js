@@ -14,6 +14,80 @@ const PRIVATE_IP_RE = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|lo
 const geoCache = new Map();
 const GEO_TTL_MS = 24 * 60 * 60 * 1000;
 
+// Anti-email-bombing cooldown for failed-login customer alerts: key = "userId:ip:tier" -> lastSentMs
+const failedAlertCooldown = new Map();
+const FAILED_ALERT_WINDOW_MS = 15 * 60 * 1000;
+const FAILED_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+const FAILED_WARN_THRESHOLD = 3;
+const FAILED_CRITICAL_THRESHOLD = 8;
+
+// Per-(email, ip) soft lockout tracker to slow down targeted password guessing
+const failedLockoutMap = new Map(); // "email|ip" -> { count, firstAt, lockedUntil }
+const SOFT_LOCKOUT_THRESHOLD = 5;
+const SOFT_LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, ts] of failedAlertCooldown.entries()) {
+    if (now - ts > FAILED_ALERT_COOLDOWN_MS) failedAlertCooldown.delete(k);
+  }
+  for (const [k, rec] of failedLockoutMap.entries()) {
+    if (now - rec.firstAt > SOFT_LOCKOUT_DURATION_MS && now > rec.lockedUntil) {
+      failedLockoutMap.delete(k);
+    }
+  }
+}, 10 * 60 * 1000).unref();
+
+/**
+ * Check whether an (email, ip) pair is currently soft-locked after repeated wrong password attempts.
+ */
+export function checkLoginSoftLockout(email, req) {
+  const ip = extractClientIp(req) || 'unknown';
+  const key = `${String(email || '').trim().toLowerCase()}|${ip}`;
+  const rec = failedLockoutMap.get(key);
+  if (!rec) return { locked: false, retryAfterMinutes: 0 };
+  const now = Date.now();
+  if (rec.lockedUntil && now < rec.lockedUntil) {
+    const mins = Math.max(1, Math.ceil((rec.lockedUntil - now) / 60000));
+    return { locked: true, retryAfterMinutes: mins, attempts: rec.count, ip };
+  }
+  return { locked: false, retryAfterMinutes: 0 };
+}
+
+/**
+ * Record a failed attempt in the soft-lockout window; locks for 15 min at 5+ wrong attempts.
+ */
+export function registerFailedAttemptLockout(email, req) {
+  const ip = extractClientIp(req) || 'unknown';
+  const key = `${String(email || '').trim().toLowerCase()}|${ip}`;
+  const now = Date.now();
+  const prev = failedLockoutMap.get(key);
+
+  if (!prev || now - prev.firstAt > FAILED_ALERT_WINDOW_MS) {
+    const fresh = { count: 1, firstAt: now, lockedUntil: 0 };
+    failedLockoutMap.set(key, fresh);
+    return { count: 1, locked: false, lockedMinutes: 0 };
+  }
+
+  prev.count += 1;
+  let lockedMinutes = 0;
+  if (prev.count >= SOFT_LOCKOUT_THRESHOLD) {
+    prev.lockedUntil = now + SOFT_LOCKOUT_DURATION_MS;
+    lockedMinutes = Math.round(SOFT_LOCKOUT_DURATION_MS / 60000);
+  }
+  failedLockoutMap.set(key, prev);
+  return { count: prev.count, locked: prev.count >= SOFT_LOCKOUT_THRESHOLD, lockedMinutes };
+}
+
+/**
+ * Clear soft lockout state after a valid login.
+ */
+export function clearFailedAttemptLockout(email, req) {
+  const ip = extractClientIp(req) || 'unknown';
+  const key = `${String(email || '').trim().toLowerCase()}|${ip}`;
+  failedLockoutMap.delete(key);
+}
+
 /**
  * Parse a raw User-Agent string into human-friendly Device, OS, and Browser fields.
  */
@@ -253,6 +327,71 @@ export function recordLoginActivityAsync({
         },
       });
 
+      // Dispatch Smart Failed-Login Alert Email to Customer (Threshold: 3=WARNING, 8=CRITICAL, 30-min cooldown)
+      if (!success && user?.userId && user?.email) {
+        try {
+          const recentFailedCount = await prisma.securityLog.count({
+            where: {
+              userId: user.userId,
+              action: 'FAILED_LOGIN_ATTEMPT',
+              result: 'FAILED',
+              timestamp: { gte: new Date(Date.now() - FAILED_ALERT_WINDOW_MS) },
+            },
+          });
+
+          const tier =
+            recentFailedCount >= FAILED_CRITICAL_THRESHOLD
+              ? 'CRITICAL'
+              : recentFailedCount >= FAILED_WARN_THRESHOLD
+                ? 'WARNING'
+                : null;
+
+          if (tier) {
+            const cooldownKey = `${user.userId}:${publicIp}:${tier}`;
+            const nowMs = Date.now();
+            const lastSent = failedAlertCooldown.get(cooldownKey) || 0;
+
+            if (nowMs - lastSent >= FAILED_ALERT_COOLDOWN_MS) {
+              failedAlertCooldown.set(cooldownKey, nowMs);
+              const lockStatus = checkLoginSoftLockout(user.email, req);
+              const { sendFailedLoginAlertEmail } = await import('./emailService.js');
+              await sendFailedLoginAlertEmail({
+                email: user.email,
+                fullName: user.fullName || 'Customer',
+                attemptCount: recentFailedCount,
+                severity: tier,
+                deviceLabel: device.deviceLabel,
+                deviceType: device.deviceType,
+                location: geo.location,
+                isp: geo.isp,
+                ipAddress: publicIp,
+                date: ts.date,
+                time: ts.time,
+                lockedMinutes: lockStatus.locked ? lockStatus.retryAfterMinutes : 0,
+              });
+
+              await prisma.securityLog.create({
+                data: {
+                  userId: user.userId,
+                  action: 'FAILED_LOGIN_ALERT_SENT',
+                  ipAddress: publicIp.slice(0, 45),
+                  result: tier,
+                  details: JSON.stringify({
+                    attemptCount: recentFailedCount,
+                    severity: tier,
+                    location: geo.location,
+                    deviceLabel: device.deviceLabel,
+                    message: `Sent ${tier} failed-login alert email to ${user.email} (${recentFailedCount} attempts from ${publicIp})`,
+                  }),
+                },
+              }).catch(() => {});
+            }
+          }
+        } catch (alertErr) {
+          console.warn('[Failed Login Alert Email Warn]:', alertErr.message);
+        }
+      }
+
       // Dispatch New-Device / New-Location Security Alert Email if unrecognized
       if (success && isNewDevice && user?.email) {
         try {
@@ -283,4 +422,7 @@ export default {
   resolveGeoLocation,
   parseSecurityLogMeta,
   recordLoginActivityAsync,
+  checkLoginSoftLockout,
+  registerFailedAttemptLockout,
+  clearFailedAttemptLockout,
 };

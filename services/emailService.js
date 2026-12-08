@@ -1672,6 +1672,75 @@ export async function sendNewDeviceLoginEmail({
   }
 }
 
+/**
+ * Security Alert: Multiple Failed Login Attempts Detected on Customer Account
+ * Smart-throttled alert sent to the customer (and escalated to admin at high severity).
+ */
+export async function sendFailedLoginAlertEmail({
+  email,
+  fullName = 'Customer',
+  attemptCount = 3,
+  severity = 'WARNING', // 'WARNING' (3+) | 'CRITICAL' (8+)
+  deviceLabel = 'Unknown Device',
+  deviceType = 'Desktop',
+  location = 'Unknown Location',
+  isp = null,
+  ipAddress = 'Unknown IP',
+  date = '',
+  time = '',
+  lockedMinutes = 0,
+}) {
+  const securityUrl = `${APP_URL}/dashboard?tab=security`;
+  const isCritical = severity === 'CRITICAL';
+  const badgeColor = isCritical ? '#dc2626' : '#d97706';
+  const badgeBg = isCritical ? '#fef2f2' : '#fffbeb';
+
+  const html = wrapEmailTemplate({
+    title: isCritical
+      ? 'Urgent: Brute-Force Login Attempts Blocked'
+      : 'Suspicious Failed Login Attempts Detected',
+    subtitle: `Hi ${escapeHtml(fullName)},`,
+    categoryBadge: isCritical ? 'Critical Security Alert' : 'Security Warning',
+    contentHtml: `
+      <div style="background-color:${badgeBg};border-left:4px solid ${badgeColor};border-radius:6px;padding:12px 14px;margin:0 0 18px 0;font-size:13px;color:#0f172a;">
+        <strong>${escapeHtml(String(attemptCount))} failed sign-in attempt${attemptCount === 1 ? '' : 's'}</strong> were detected on your account <strong>${escapeHtml(email)}</strong> within the last 15 minutes.${lockedMinutes > 0 ? ` We have temporarily blocked further attempts from this IP for <strong>${lockedMinutes} minutes</strong> to protect your account.` : ''}
+      </div>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:18px 0;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;color:#0f172a;">
+          <tr><td style="padding:5px 0;color:#64748b;width:140px;"><strong>Targeted Email:</strong></td><td>${escapeHtml(email)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Source IP Address:</strong></td><td style="font-family:monospace;font-weight:700;color:${badgeColor};">${escapeHtml(ipAddress)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Location:</strong></td><td>${escapeHtml(location)}${isp ? ` (${escapeHtml(isp)})` : ''}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Device / Browser:</strong></td><td>${escapeHtml(deviceLabel)} (${escapeHtml(deviceType)})</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Date &amp; Time:</strong></td><td style="font-family:monospace;">${escapeHtml(date)} ${escapeHtml(time)}</td></tr>
+        </table>
+      </div>
+      <p style="font-size:13px;color:#475569;margin-bottom:0;">
+        <strong>Was this you?</strong> If you simply mistyped your password, you can safely ignore this message.<br/>
+        <strong>Wasn&apos;t you?</strong> Your password was <em>not</em> accepted, so your account remains safe — however, we recommend reviewing your Security &amp; Logs dashboard and ensuring you use a strong, unique password.
+      </p>
+    `,
+    ctaText: 'Review Security Logs & Active Devices',
+    ctaUrl: securityUrl,
+  });
+
+  try {
+    const info = await transporterAlerts.sendMail({
+      from: `"ATC Cloud Security" <${ALERTS_EMAIL}>`,
+      to: email,
+      ...(isCritical && ALERTS_EMAIL && ALERTS_EMAIL !== email ? { bcc: ALERTS_EMAIL } : {}),
+      subject: isCritical
+        ? `[URGENT] ${attemptCount} failed login attempts on ${email} from ${ipAddress}`
+        : `Security Alert: Failed login attempts on ${email} (${ipAddress})`,
+      html,
+    });
+    console.log(`[Security Alert] Failed-login (${severity}) email sent to ${email} for IP ${ipAddress} (ID: ${info.messageId})`);
+    return { success: true, messageId: info.messageId };
+  } catch (err) {
+    console.error(`[Security Alert Error] Failed-login email failed for ${email}:`, err.message);
+    return { success: false, error: err.message };
+  }
+}
+
 export default {
   transporterSupport,
   transporterNoReply,

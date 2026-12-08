@@ -8,7 +8,12 @@ import { sendVerificationEmail, sendPasswordResetEmail } from '../services/email
 import { setupUserTrial } from '../services/trialService.js';
 import { generateAndSendOTP, verifyOTP } from '../services/otpService.js';
 import { autoLinkPendingInvites } from './companyController.js';
-import { recordLoginActivityAsync } from '../services/deviceGeoService.js';
+import {
+  recordLoginActivityAsync,
+  checkLoginSoftLockout,
+  registerFailedAttemptLockout,
+  clearFailedAttemptLockout,
+} from '../services/deviceGeoService.js';
 import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
@@ -742,17 +747,33 @@ export const login = async (req, res) => {
       });
     }
 
+    // Smart Soft-Lockout check (blocks rapid brute-forcing on this specific email + IP)
+    const lockState = checkLoginSoftLockout(user.email, req);
+    if (lockState.locked) {
+      return res.status(429).json({
+        error: `Too many failed login attempts for this account from your IP. Please try again in ${lockState.retryAfterMinutes} minute(s) or reset your password.`,
+      });
+    }
+
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) {
+      const lockRes = registerFailedAttemptLockout(user.email, req);
       recordLoginActivityAsync({
         req,
         user,
         method: 'Password',
         success: false,
-        failureReason: `Failed password authentication attempt for ${user.email}`,
+        failureReason: `Failed password authentication attempt #${lockRes.count} for ${user.email}`,
       });
+      if (lockRes.locked) {
+        return res.status(429).json({
+          error: `Too many failed login attempts. For your security, sign-in from this IP has been temporarily paused for ${lockRes.lockedMinutes} minutes and a security alert has been emailed.`,
+        });
+      }
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
+
+    clearFailedAttemptLockout(user.email, req);
 
     const roles = user.userRoles.map((ur) => ur.role.roleName);
 
