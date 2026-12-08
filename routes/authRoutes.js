@@ -1,6 +1,7 @@
 import express from 'express';
 import { 
   checkEmailAvailability,
+  checkPhoneAvailability,
   register, 
   login, 
   getProfile, 
@@ -24,6 +25,7 @@ const router = express.Router();
 
 // --- PUBLIC AUTHENTICATION ROUTES ---
 router.post('/check-email', checkEmailAvailability);
+router.post('/check-phone', checkPhoneAvailability);
 router.post('/register', register);
 router.post('/login', login);
 router.post('/resend-verification', resendVerificationHandler);

@@ -9,6 +9,7 @@ import { setupUserTrial } from '../services/trialService.js';
 import { generateAndSendOTP, verifyOTP } from '../services/otpService.js';
 import { autoLinkPendingInvites } from './companyController.js';
 import { recordLoginActivityAsync } from '../services/deviceGeoService.js';
+import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
 const JWT_SECRET = process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
@@ -341,6 +342,50 @@ export const checkEmailAvailability = async (req, res) => {
   }
 };
 
+// --- CHECK PHONE AVAILABILITY (For Checkout & Account Settings Duplicate Phone Prevention) ---
+export const checkPhoneAvailability = async (req, res) => {
+  try {
+    const rawPhone = String(req.body?.phone || '').trim();
+    if (!rawPhone || !isValidInternationalPhone(rawPhone)) {
+      return res.status(400).json({
+        exists: false,
+        valid: false,
+        error: 'Please enter a valid international phone number (7–15 digits).',
+      });
+    }
+
+    // If caller is authenticated, automatically exclude their own userId so their saved phone is never flagged as duplicate
+    let excludeUserId = null;
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      try {
+        const decoded = jwt.verify(authHeader.slice(7).trim(), JWT_ACCESS_SECRET);
+        if (decoded?.userId || decoded?.id) {
+          excludeUserId = Number(decoded.userId || decoded.id);
+        }
+      } catch {
+        // Ignore expired/invalid bearer token on public check endpoint
+      }
+    }
+    if (!excludeUserId && req.body?.excludeUserId && !Number.isNaN(Number(req.body.excludeUserId))) {
+      excludeUserId = Number(req.body.excludeUserId);
+    }
+
+    const dup = await findDuplicatePhoneOwner(prisma, rawPhone, excludeUserId);
+
+    return res.json({
+      exists: dup.exists,
+      valid: true,
+      message: dup.exists
+        ? 'This phone number is already registered to another account.'
+        : 'Phone number is available.',
+    });
+  } catch (err) {
+    console.error('[checkPhoneAvailability Error]:', err.message);
+    return res.status(500).json({ exists: false, error: 'Unable to verify phone number right now.' });
+  }
+};
+
 // --- REGISTER USER (WITH OPTIONAL 30-DAY TRIAL & EMAIL VERIFICATION) ---
 export const register = async (req, res) => {
   const {
@@ -383,6 +428,17 @@ export const register = async (req, res) => {
 
     if (existingUser) {
       return res.status(400).json({ error: 'A user with this email already exists.' });
+    }
+
+    const trimmedPhone = phone ? String(phone).trim() : '';
+    if (trimmedPhone) {
+      if (!isValidInternationalPhone(trimmedPhone)) {
+        return res.status(400).json({ error: 'Please enter a valid international phone number (7–15 digits).' });
+      }
+      const phoneDup = await findDuplicatePhoneOwner(prisma, trimmedPhone);
+      if (phoneDup.exists) {
+        return res.status(409).json({ error: 'This phone number is already registered to another account.' });
+      }
     }
 
     const passwordHash = await bcrypt.hash(password, 10);

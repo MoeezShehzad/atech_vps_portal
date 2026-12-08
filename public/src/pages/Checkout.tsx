@@ -17,6 +17,8 @@ import {
   ModernCountrySelect,
   ModernStateSelect,
   ModernCitySelect,
+  ModernPhoneInput,
+  validateFormattedPhone,
   type CountryOption,
   type GeoItem,
 } from '../components/ModernFormControls';
@@ -419,6 +421,55 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
     }
   };
 
+  const [isCheckingPhone, setIsCheckingPhone] = useState(false);
+  const [phoneStatus, setPhoneStatus] = useState<'idle' | 'available' | 'taken' | 'invalid'>('idle');
+
+  const handleCheckPhoneAvailability = async (rawPhone: string): Promise<boolean> => {
+    const trimmed = rawPhone.trim();
+    if (!trimmed) {
+      setPhoneStatus('idle');
+      return true;
+    }
+
+    const fmt = validateFormattedPhone(trimmed, countriesList, selectedCountryCode);
+    if (!fmt.valid) {
+      setPhoneStatus('invalid');
+      setErrors((prev) => ({ ...prev, phone: fmt.error || 'Enter a valid phone number.' }));
+      return false;
+    }
+
+    setIsCheckingPhone(true);
+    try {
+      const res = await apiCall('/auth/check-phone', {
+        method: 'POST',
+        body: JSON.stringify({
+          phone: trimmed,
+          excludeUserId: isAuthenticated && user?.userId ? user.userId : undefined,
+        }),
+      });
+      if (res?.exists) {
+        setPhoneStatus('taken');
+        setErrors((prev) => ({
+          ...prev,
+          phone: res.message || 'This phone number is already registered to another account.',
+        }));
+        return false;
+      }
+      setPhoneStatus('available');
+      clearFieldError('phone');
+      return true;
+    } catch (err: any) {
+      if (err?.message && /already registered/i.test(err.message)) {
+        setPhoneStatus('taken');
+        setErrors((prev) => ({ ...prev, phone: err.message }));
+        return false;
+      }
+      return true;
+    } finally {
+      setIsCheckingPhone(false);
+    }
+  };
+
   const handleInlineLogin = async () => {
     const emailToUse = (existingAccountInfo?.email || customerInfo.email).trim().toLowerCase();
     if (!inlineLoginPassword) {
@@ -519,6 +570,11 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
 
     if (currentStep === 'details') {
       if (isAuthenticated) {
+        if (customerInfo.phone.trim()) {
+          const phoneFmt = validateFormattedPhone(customerInfo.phone, countriesList, selectedCountryCode);
+          if (!phoneFmt.valid) newErrors.phone = phoneFmt.error || 'Enter a valid phone number';
+          else if (phoneStatus === 'taken') newErrors.phone = 'This phone number is already registered to another account.';
+        }
         if (!customerInfo.address.trim()) newErrors.address = 'Street address is required';
         if (!customerInfo.city.trim()) newErrors.city = 'City is required';
         if (!customerInfo.zip.trim()) newErrors.zip = 'Postal code is required';
@@ -529,9 +585,13 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
         if (!trimmedEmail) newErrors.email = 'Email address is required';
         else if (!EMAIL_REGEX.test(trimmedEmail)) newErrors.email = 'Enter a valid email address (e.g. name@company.com)';
 
-        const phoneDigits = customerInfo.phone.replace(/\D/g, '');
-        if (!customerInfo.phone.trim()) newErrors.phone = 'Phone number is required';
-        else if (phoneDigits.length < 7 || phoneDigits.length > 15) newErrors.phone = 'Enter a valid phone number (7–15 digits)';
+        if (!customerInfo.phone.trim()) {
+          newErrors.phone = 'Phone number is required';
+        } else {
+          const phoneFmt = validateFormattedPhone(customerInfo.phone, countriesList, selectedCountryCode);
+          if (!phoneFmt.valid) newErrors.phone = phoneFmt.error || 'Enter a valid phone number (7–15 digits)';
+          else if (phoneStatus === 'taken') newErrors.phone = 'This phone number is already registered to another account.';
+        }
 
         if (!customerInfo.password) newErrors.password = 'Password is required';
         else if (!PASSWORD_COMPLEXITY_REGEX.test(customerInfo.password)) {
@@ -587,6 +647,12 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
     }
 
     if (!validateStep()) return;
+
+    // Verify phone number uniqueness against existing accounts before leaving Billing Details
+    if (currentStep === 'details' && customerInfo.phone.trim()) {
+      const phoneOk = await handleCheckPhoneAvailability(customerInfo.phone);
+      if (!phoneOk) return;
+    }
 
     if (currentStep === 'details' && !isAuthenticated) {
       setIsSubmittingAuth(true);
@@ -1009,13 +1075,25 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                         placeholder="name@company.com"
                       />
 
-                      <ModernFloatingInput
+                      <ModernPhoneInput
                         label="Phone Number"
-                        type="tel"
+                        countries={countriesList}
+                        loadingCountries={loadingCountries}
+                        defaultCountryCode={selectedCountryCode}
                         value={customerInfo.phone}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, phone: e.target.value })}
-                        icon={<Phone className="w-4 h-4" />}
-                        placeholder="+1 (555) 000-0000"
+                        onChange={(val) => {
+                          setCustomerInfo((prev) => ({ ...prev, phone: val }));
+                          setPhoneStatus('idle');
+                          clearFieldError('phone');
+                        }}
+                        onBlur={() => {
+                          if (customerInfo.phone.trim()) {
+                            handleCheckPhoneAvailability(customerInfo.phone);
+                          }
+                        }}
+                        checking={isCheckingPhone}
+                        availabilityStatus={phoneStatus}
+                        error={errors.phone}
                       />
 
                       <div className="sm:col-span-2 pt-3 border-t border-slate-100">
@@ -1381,18 +1459,26 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                             )}
                           </div>
 
-                          <ModernFloatingInput
+                          <ModernPhoneInput
                             label="Phone Number"
-                            type="tel"
                             required
+                            countries={countriesList}
+                            loadingCountries={loadingCountries}
+                            defaultCountryCode={selectedCountryCode}
                             value={customerInfo.phone}
-                            onChange={(e) => {
-                              setCustomerInfo({ ...customerInfo, phone: e.target.value });
+                            onChange={(val) => {
+                              setCustomerInfo((prev) => ({ ...prev, phone: val }));
+                              setPhoneStatus('idle');
                               clearFieldError('phone');
                             }}
-                            icon={<Phone className="w-4 h-4" />}
+                            onBlur={() => {
+                              if (customerInfo.phone.trim()) {
+                                handleCheckPhoneAvailability(customerInfo.phone);
+                              }
+                            }}
+                            checking={isCheckingPhone}
+                            availabilityStatus={phoneStatus}
                             error={errors.phone}
-                            placeholder="+1 (555) 000-0000"
                           />
 
                           <div>

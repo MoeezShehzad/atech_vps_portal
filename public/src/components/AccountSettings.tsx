@@ -10,6 +10,8 @@ import {
   ModernCountrySelect,
   ModernStateSelect,
   ModernCitySelect,
+  ModernPhoneInput,
+  validateFormattedPhone,
   type CountryOption,
   type GeoItem,
 } from './ModernFormControls';
@@ -67,6 +69,9 @@ export default function AccountSettings() {
   // Profile details state
   const [fullName, setFullName] = useState<string>('');
   const [phone, setPhone] = useState<string>('');
+  const [isCheckingPhone, setIsCheckingPhone] = useState<boolean>(false);
+  const [phoneStatus, setPhoneStatus] = useState<'idle' | 'available' | 'taken' | 'invalid'>('idle');
+  const [phoneError, setPhoneError] = useState<string>('');
   const [address, setAddress] = useState<string>('');
   const [city, setCity] = useState<string>('');
   const [stateName, setStateName] = useState<string>('');
@@ -605,11 +610,63 @@ export default function AccountSettings() {
     }
   };
       
+  const handleCheckPhoneAvailability = async (rawPhone: string): Promise<boolean> => {
+    const trimmed = rawPhone.trim();
+    if (!trimmed) {
+      setPhoneStatus('idle');
+      setPhoneError('');
+      return true;
+    }
+
+    const fmt = validateFormattedPhone(trimmed, countriesList, selectedCountryCode);
+    if (!fmt.valid) {
+      setPhoneStatus('invalid');
+      setPhoneError(fmt.error || 'Enter a valid phone number.');
+      return false;
+    }
+
+    setIsCheckingPhone(true);
+    try {
+      const res = await apiCall('/auth/check-phone', {
+        method: 'POST',
+        body: JSON.stringify({
+          phone: trimmed,
+          excludeUserId: profile?.userId || profile?.id,
+        }),
+      });
+      if (res?.exists) {
+        setPhoneStatus('taken');
+        setPhoneError(res.message || 'This phone number is already registered to another account.');
+        return false;
+      }
+      setPhoneStatus('available');
+      setPhoneError('');
+      return true;
+    } catch (err: any) {
+      if (err?.message && /already registered/i.test(err.message)) {
+        setPhoneStatus('taken');
+        setPhoneError(err.message);
+        return false;
+      }
+      return true;
+    } finally {
+      setIsCheckingPhone(false);
+    }
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       setSavingProfile(true);
       setMessage(null);
+
+      if (phone.trim()) {
+        const phoneOk = await handleCheckPhoneAvailability(phone);
+        if (!phoneOk) {
+          setMessage({ type: 'error', text: 'Please enter a valid, unique phone number before saving.' });
+          return;
+        }
+      }
 
       // Send both postalCode and postal_code to ensure full compatibility with Express/Prisma
       const payload = {
@@ -982,13 +1039,25 @@ export default function AccountSettings() {
           />
 
           <div className="sm:col-span-2">
-            <ModernFloatingInput
+            <ModernPhoneInput
               label="Phone Number (Optional)"
-              type="tel"
+              countries={countriesList}
+              loadingCountries={loadingCountries}
+              defaultCountryCode={selectedCountryCode}
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              icon={<Phone className="w-4 h-4" />}
-              placeholder="+1 (555) 000-0000"
+              onChange={(val) => {
+                setPhone(val);
+                setPhoneStatus('idle');
+                setPhoneError('');
+              }}
+              onBlur={() => {
+                if (phone.trim()) {
+                  handleCheckPhoneAvailability(phone);
+                }
+              }}
+              checking={isCheckingPhone}
+              availabilityStatus={phoneStatus}
+              error={phoneError}
             />
           </div>
         </div>
