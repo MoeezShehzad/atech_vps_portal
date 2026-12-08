@@ -138,6 +138,7 @@ export default function Home() {
   const navigate = useNavigate();
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'annually'>('annually');
   const [plans, setPlans] = useState<any[]>(DEFAULT_HOME_PLANS);
+  const [selectedPlanId, setSelectedPlanId] = useState<number>(2); // Default active card: VPS Pro (matches Pricing)
 
   // Typewriter Animation State
   const [phraseIndex, setPhraseIndex] = useState(0);
@@ -224,7 +225,13 @@ export default function Home() {
   }, [displayText, isDeleting, phraseIndex]);
 
   const handleConfigure = (plan: any) => {
-    navigate('/configure', { state: { selectedPlan: plan } });
+    setSelectedPlanId(plan.planId);
+    navigate('/configure', {
+      state: {
+        selectedPlan: plan,
+        initialTerm: billingCycle === 'monthly' ? '1m' : '12m',
+      },
+    });
   };
 
   return (
@@ -392,14 +399,24 @@ export default function Home() {
 
           {/* Billing Switcher Toggle */}
           <div className="pt-4 flex items-center justify-center gap-3">
-            <span className={`text-xs font-bold ${billingCycle === 'monthly' ? 'text-slate-900' : 'text-slate-400'}`}>Monthly</span>
+            <span
+              onClick={() => setBillingCycle('monthly')}
+              className={`text-xs font-bold cursor-pointer select-none transition-colors ${billingCycle === 'monthly' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'}`}
+            >
+              Monthly
+            </span>
             <button
+              type="button"
               onClick={() => setBillingCycle(billingCycle === 'monthly' ? 'annually' : 'monthly')}
               className="w-12 h-6 bg-slate-200 rounded-full p-1 relative transition-colors focus:outline-hidden cursor-pointer"
+              aria-label="Toggle Billing Cycle"
             >
               <div className={`w-4 h-4 bg-blue-600 rounded-full transition-transform ${billingCycle === 'annually' ? 'translate-x-6' : ''}`} />
             </button>
-            <span className={`text-xs font-bold ${billingCycle === 'annually' ? 'text-slate-900' : 'text-slate-400'}`}>
+            <span
+              onClick={() => setBillingCycle('annually')}
+              className={`text-xs font-bold cursor-pointer select-none transition-colors ${billingCycle === 'annually' ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'}`}
+            >
               Annually <span className="text-emerald-700 text-[10px] bg-emerald-50 border border-emerald-200 font-bold px-2 py-0.5 rounded-full ml-1">Save 5%</span>
             </span>
           </div>
@@ -407,16 +424,17 @@ export default function Home() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
           {plans.map((plan) => {
-            const isBestseller = plan.popular || plan.tag === 'BESTSELLER';
+            const isSelected = selectedPlanId === plan.planId;
             const displayPrice = billingCycle === 'annually' ? plan.promoPriceMonthly : plan.regularPriceMonthly;
 
             return (
               <div
-                key={plan.name}
-                className={`bg-white rounded-3xl p-6 border transition-all duration-300 flex flex-col justify-between relative hover:-translate-y-1.5 ${
-                  isBestseller
-                    ? 'border-blue-600 shadow-xl shadow-blue-900/10 ring-2 ring-blue-600/30 z-10'
-                    : 'border-slate-200 shadow-xs hover:border-slate-300 hover:shadow-lg'
+                key={plan.planId ?? plan.name}
+                onClick={() => setSelectedPlanId(plan.planId)}
+                className={`bg-white rounded-3xl p-6 transition-all duration-300 flex flex-col justify-between relative cursor-pointer select-none hover:-translate-y-1.5 ${
+                  isSelected
+                    ? 'border-2 border-blue-600 shadow-xl shadow-blue-900/10 ring-4 ring-blue-500/15 scale-102 z-10'
+                    : 'border border-slate-200 shadow-xs hover:border-slate-400 hover:shadow-lg'
                 }`}
               >
                 {/* PROMO / TAG BADGES */}
@@ -429,11 +447,18 @@ export default function Home() {
                     <div />
                   )}
 
-                  {plan.tag && (
-                    <span className="bg-blue-600 text-white text-[9px] font-semibold tracking-wide uppercase px-2 py-0.5 rounded-md">
-                      {plan.tag}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {plan.tag && (
+                      <span className="bg-blue-600 text-white text-[9px] font-semibold tracking-wide uppercase px-2 py-0.5 rounded-md">
+                        {plan.tag}
+                      </span>
+                    )}
+                    {isSelected && (
+                      <span className="bg-blue-50 text-blue-700 border border-blue-200 text-[9px] font-bold uppercase px-2 py-0.5 rounded-md">
+                        Active
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div>
@@ -484,9 +509,12 @@ export default function Home() {
                 </div>
 
                 <button
-                  onClick={() => handleConfigure(plan)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleConfigure(plan);
+                  }}
                   className={`w-full py-3 rounded-xl font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    isBestseller
+                    isSelected
                       ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-sm'
                       : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
                   }`}

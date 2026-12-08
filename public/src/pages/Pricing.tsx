@@ -171,7 +171,12 @@ export default function Pricing() {
   const calculateCustomMonthly = () => customCalc.totalMonthlyPrice;
 
   const handleSelectPreset = (plan: ExtendedPlan) => {
-    navigate('/configure', { state: { selectedPlan: plan } });
+    navigate('/configure', {
+      state: {
+        selectedPlan: plan,
+        initialTerm: billingCycle === 'monthly' ? '1m' : '12m',
+      },
+    });
   };
 
   const handleSelectCustom = () => {
