@@ -470,6 +470,22 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
     }
   };
 
+  // Live debounced duplicate phone check as soon as user finishes entering a valid phone number
+  useEffect(() => {
+    const trimmed = customerInfo.phone.trim();
+    if (!trimmed) {
+      setPhoneStatus('idle');
+      return;
+    }
+    const fmt = validateFormattedPhone(trimmed, countriesList, selectedCountryCode);
+    if (!fmt.valid) return;
+
+    const timer = setTimeout(() => {
+      handleCheckPhoneAvailability(trimmed);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [customerInfo.phone, selectedCountryCode, countriesList.length, isAuthenticated, user?.userId]);
+
   const handleInlineLogin = async () => {
     const emailToUse = (existingAccountInfo?.email || customerInfo.email).trim().toLowerCase();
     if (!inlineLoginPassword) {

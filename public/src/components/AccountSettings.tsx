@@ -654,6 +654,23 @@ export default function AccountSettings() {
     }
   };
 
+  // Live debounced duplicate phone check while typing in Account Settings
+  useEffect(() => {
+    const trimmed = phone.trim();
+    if (!trimmed) {
+      setPhoneStatus('idle');
+      setPhoneError('');
+      return;
+    }
+    const fmt = validateFormattedPhone(trimmed, countriesList, selectedCountryCode);
+    if (!fmt.valid) return;
+
+    const timer = setTimeout(() => {
+      handleCheckPhoneAvailability(trimmed);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [phone, selectedCountryCode, countriesList.length, profile?.userId]);
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
