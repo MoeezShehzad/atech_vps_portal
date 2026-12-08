@@ -730,7 +730,7 @@ export default function AdminDashboard() {
         const cardFee = Number((total - subtotal).toFixed(2));
         y += 6;
         doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
-        doc.text('Card Fee (1.5%):', 140, y);
+        doc.text('Card Fee (3.5%):', 140, y);
         doc.setTextColor(darkSlate[0], darkSlate[1], darkSlate[2]);
         doc.text(`+$${cardFee.toFixed(2)}`, 185, y, { align: 'right' });
       }
@@ -4776,7 +4776,7 @@ export default function AdminDashboard() {
                 </div>
                 {Number(selectedInvoiceReceipt.total || selectedInvoiceReceipt.amount || 0) > Number(selectedInvoiceReceipt.subtotal || 0) && Number(selectedInvoiceReceipt.subtotal || 0) > 0 && (
                   <div className="flex justify-between text-slate-500 font-mono">
-                    <span>Credit Card Processing Fee (1.5%):</span>
+                    <span>Credit Card Processing Fee (3.5%):</span>
                     <span>+${(Number(selectedInvoiceReceipt.total || selectedInvoiceReceipt.amount || 0) - Number(selectedInvoiceReceipt.subtotal || 0)).toFixed(2)}</span>
                   </div>
                 )}

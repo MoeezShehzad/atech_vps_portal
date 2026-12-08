@@ -410,7 +410,7 @@ export default function BillingAndInvoices() {
       if (invFee > 0) {
         y += 6;
         doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
-        doc.text('Card Fee (1.5%):', 140, y);
+        doc.text('Card Fee (3.5%):', 140, y);
         doc.setTextColor(darkSlate[0], darkSlate[1], darkSlate[2]);
         doc.text(`+$${invFee.toFixed(2)}`, 185, y, { align: 'right' });
       }
@@ -895,7 +895,7 @@ export default function BillingAndInvoices() {
                 </div>
                 {selectedInvoice.total > selectedInvoice.subtotal && (
                   <div className="flex justify-between text-slate-600 dark:text-slate-400">
-                    <span>Credit Card Processing Fee (1.5%):</span>
+                    <span>Credit Card Processing Fee (3.5%):</span>
                     <span className="font-mono font-bold text-slate-900 dark:text-white">+${(selectedInvoice.total - selectedInvoice.subtotal).toFixed(2)} USD</span>
                   </div>
                 )}

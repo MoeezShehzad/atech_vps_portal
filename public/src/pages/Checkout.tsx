@@ -350,9 +350,9 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
     orderData?.deployPreference || 'immediate'
   );
 
-  // Adjustment #4: When customer pays with Credit Card, charge 1.5% fee on whole amount, TAX is 0%.
+  // Adjustment #4: When customer pays with Credit Card, charge 3.5% fee on whole amount, TAX is 0%.
   const isCardPayment = paymentMethod === 'card';
-  const cardFee = isCardPayment ? Number((orderSubtotal * 0.015).toFixed(2)) : 0;
+  const cardFee = isCardPayment ? Number((orderSubtotal * 0.035).toFixed(2)) : 0;
   const taxAmount = 0.00;
   const finalPayableAmount = Number((orderSubtotal + cardFee + taxAmount).toFixed(2));
 
@@ -1696,7 +1696,7 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                   >
                     <span className="text-lg">💳</span>
                     <span className="font-extrabold">Credit / Debit Card</span>
-                    <span className="text-[10px] text-slate-400 font-medium">Visa / Mastercard / Amex (1.5% Fee)</span>
+                    <span className="text-[10px] text-slate-400 font-medium">Visa / Mastercard / Amex (3.5% Fee)</span>
                   </button>
 
                   <button
@@ -2131,7 +2131,7 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                     </div>
                     {Number(paymentSuccessData.processingFee || 0) > 0 && (
                       <div className="flex justify-between border-b border-slate-200/60 pb-2">
-                        <span className="text-slate-500">Credit Card Fee (1.5%)</span>
+                        <span className="text-slate-500">Credit Card Fee (3.5%)</span>
                         <span className="font-bold text-slate-900">+${Number(paymentSuccessData.processingFee).toFixed(2)} USD</span>
                       </div>
                     )}
@@ -2272,7 +2272,7 @@ function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
                 {isCardPayment && (
                   <div className="flex justify-between text-slate-600">
                     <span className="flex items-center gap-1 text-slate-700 font-medium">
-                      Credit Card Fee (1.5%):
+                      Credit Card Fee (3.5%):
                     </span>
                     <span className="font-semibold text-slate-900">+${cardFee.toFixed(2)}</span>
                   </div>

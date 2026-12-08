@@ -65,8 +65,8 @@ async function calculateCardOrderPricing({ planId, term = '1m', couponCode, subm
   }
 
   const netSubtotal = Math.max(0.50, Number((expectedSubtotal - couponDiscount).toFixed(2)));
-  // Adjustment #4: When customer pays from credit card, charge 1.5% fee on whole amount, TAX is 0%.
-  const expectedFee = Number((netSubtotal * 0.015).toFixed(2));
+  // Adjustment #4: When customer pays from credit card, charge 3.5% fee on whole amount, TAX is 0%.
+  const expectedFee = Number((netSubtotal * 0.035).toFixed(2));
   const expectedTotal = Number((netSubtotal + expectedFee).toFixed(2));
   const minAuthorizedPrice = Math.max(0.50, expectedTotal);
 

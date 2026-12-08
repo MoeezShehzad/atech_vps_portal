@@ -688,7 +688,7 @@ export async function sendInvoiceReceiptEmail({ email, fullName, invoiceNumber, 
           </tr>
           ${feeAmount > 0 ? `
           <tr style="border-top:1px solid #f1f5f9;">
-            <td style="color:#64748b;font-size:13px;">Credit Card Processing Fee (1.5%)</td>
+            <td style="color:#64748b;font-size:13px;">Credit Card Processing Fee (3.5%)</td>
             <td align="right" style="color:#0f172a;font-size:13px;font-weight:500;">+$${feeAmount.toFixed(2)} ${escapeHtml(currency)}</td>
           </tr>` : ''}
           <tr style="border-top:2px solid #e2e8f0;background-color:#f8fafc;">
