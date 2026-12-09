@@ -27,6 +27,11 @@ import TeamAuditFeed from './TeamAuditFeed';
 
 interface SecurityOverview {
   securityScore: number;
+  passwordAgeWarning?: {
+    shouldNudge: boolean;
+    ageDays: number;
+    maxAgeDays: number;
+  };
   account: {
     email: string;
     emailVerified: boolean;
@@ -63,6 +68,16 @@ export default function SecurityAndLogs() {
   const [revoking, setRevoking] = useState<boolean>(false);
   const [revokeSuccess, setRevokeSuccess] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(false);
+  const [pwdBannerDismissed, setPwdBannerDismissed] = useState<boolean>(
+    () => sessionStorage.getItem('atc_pwd_nudge_dismissed') === '1'
+  );
+  const [confirmedNotice, setConfirmedNotice] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('securityNotice') === 'confirmed';
+    } catch {
+      return false;
+    }
+  });
 
   // Fetch security overview and audit logs
   const fetchData = async (isManual = false) => {
@@ -231,6 +246,53 @@ export default function SecurityAndLogs() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-8 animate-in fade-in duration-300">
+      {/* SECURITY ALERT CONFIRMATION NOTICE */}
+      {confirmedNotice && (
+        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-3 flex items-center justify-between gap-3 text-xs text-emerald-800 dark:text-emerald-200">
+          <div className="flex items-center gap-2 font-medium">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            Thank you for confirming. That sign-in activity has been marked as recognized in your security log.
+          </div>
+          <button
+            onClick={() => setConfirmedNotice(false)}
+            className="text-emerald-700 dark:text-emerald-300 font-semibold hover:underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* NON-BLOCKING 90-DAY PASSWORD AGE NUDGE BANNER */}
+      {overview?.passwordAgeWarning?.shouldNudge && !pwdBannerDismissed && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+            <div>
+              <span className="font-bold">Password health reminder:</span> Your password hasn&apos;t been updated in{' '}
+              <strong>{overview.passwordAgeWarning.ageDays} days</strong>. For your security, we recommend changing your password every{' '}
+              {overview.passwordAgeWarning.maxAgeDays} days and never reusing it on other sites.
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href="/forgot-password"
+              className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold"
+            >
+              Update Password
+            </a>
+            <button
+              onClick={() => {
+                sessionStorage.setItem('atc_pwd_nudge_dismissed', '1');
+                setPwdBannerDismissed(true);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-900/50"
+            >
+              Remind me later
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1. HEADER & ACTIONS */}
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
         <div>

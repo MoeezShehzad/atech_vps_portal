@@ -10,10 +10,15 @@ import { generateAndSendOTP, verifyOTP } from '../services/otpService.js';
 import { autoLinkPendingInvites } from './companyController.js';
 import {
   recordLoginActivityAsync,
+  checkIpLoginThrottle,
+  registerIpLoginFailure,
   checkLoginSoftLockout,
   registerFailedAttemptLockout,
   clearFailedAttemptLockout,
+  verifySecurityActionToken,
+  computePasswordAgeWarning,
 } from '../services/deviceGeoService.js';
+import { extractClientIp } from '../services/auditLogService.js';
 import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
@@ -719,9 +724,18 @@ export const login = async (req, res) => {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
+  // Separate source-IP throttling (prevents credential stuffing without DoS-locking victim accounts)
+  const ipThrottle = checkIpLoginThrottle(req);
+  if (ipThrottle.throttled) {
+    return res.status(429).json({
+      error: `Too many sign-in attempts from this network. Please wait ${ipThrottle.retryAfterMinutes} minute(s) and try again.`,
+    });
+  }
+
   try {
+    const normalizedEmail = email.toLowerCase().trim();
     const user = await prisma.user.findUnique({
-      where: { email: email.toLowerCase().trim() },
+      where: { email: normalizedEmail },
       include: {
         userRoles: {
           include: {
@@ -732,7 +746,9 @@ export const login = async (req, res) => {
     });
 
     if (!user || !user.isActive) {
-      return res.status(401).json({ error: 'Invalid email or account is inactive.' });
+      // Never reveal whether an email exists to the caller
+      registerIpLoginFailure(req);
+      return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
     if (!user.emailVerified) {
@@ -747,16 +763,17 @@ export const login = async (req, res) => {
       });
     }
 
-    // Smart Soft-Lockout check (blocks rapid brute-forcing on this specific email + IP)
+    // Per-(account + source IP) temporary soft lockout (~15 min after 5 failures)
     const lockState = checkLoginSoftLockout(user.email, req);
     if (lockState.locked) {
       return res.status(429).json({
-        error: `Too many failed login attempts for this account from your IP. Please try again in ${lockState.retryAfterMinutes} minute(s) or reset your password.`,
+        error: `Too many sign-in attempts. Please wait ${lockState.retryAfterMinutes} minute(s) and try again, or reset your password.`,
       });
     }
 
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) {
+      registerIpLoginFailure(req);
       const lockRes = registerFailedAttemptLockout(user.email, req);
       recordLoginActivityAsync({
         req,
@@ -767,10 +784,10 @@ export const login = async (req, res) => {
       });
       if (lockRes.locked) {
         return res.status(429).json({
-          error: `Too many failed login attempts. For your security, sign-in from this IP has been temporarily paused for ${lockRes.lockedMinutes} minutes and a security alert has been emailed.`,
+          error: `Too many sign-in attempts. Please wait ${lockRes.lockedMinutes} minute(s) and try again, or reset your password.`,
         });
       }
-      return res.status(401).json({ error: 'Invalid credentials.' });
+      return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
     clearFailedAttemptLockout(user.email, req);
@@ -799,11 +816,15 @@ export const login = async (req, res) => {
       success: true,
     });
 
-    const primaryOrg = await fetchPrimaryOrgForAuth(user.userId);
+    const [primaryOrg, passwordAgeWarning] = await Promise.all([
+      fetchPrimaryOrgForAuth(user.userId),
+      computePasswordAgeWarning(user),
+    ]);
 
     res.json({
       message: 'Login successful',
       accessToken,
+      passwordAgeWarning,
       user: {
         userId: user.userId,
         fullName: user.fullName,
@@ -1100,14 +1121,30 @@ export const resetPasswordHandler = async (req, res) => {
       },
     });
 
-    // Revoke old refresh tokens for security
+    // Revoke ALL active refresh tokens so any attacker session is killed immediately
     await prisma.refreshToken.deleteMany({
       where: { userId: decoded.userId },
     });
 
+    const resetUser = await prisma.user.findUnique({
+      where: { userId: decoded.userId },
+      select: { email: true },
+    }).catch(() => null);
+    if (resetUser?.email) clearFailedAttemptLockout(resetUser.email);
+
+    await prisma.securityLog.create({
+      data: {
+        userId: decoded.userId,
+        action: 'PASSWORD_RESET',
+        ipAddress: extractClientIp(req) || 'unknown',
+        result: 'SUCCESS',
+        details: 'Password reset completed via recovery link; all active sessions revoked.',
+      },
+    }).catch(() => {});
+
     return res.json({
       success: true,
-      message: 'Your password has been successfully reset. You may now log in.',
+      message: 'Your password has been successfully reset. All previous sessions have been signed out.',
     });
   } catch (error) {
     console.error('resetPasswordHandler error:', error);
@@ -1395,14 +1432,26 @@ export const resetPasswordOtpHandler = async (req, res) => {
       },
     });
 
-    // Revoke old refresh tokens for security
+    // Revoke ALL active refresh tokens so any attacker session is killed immediately
     await prisma.refreshToken.deleteMany({
       where: { userId: user.userId },
     });
 
+    clearFailedAttemptLockout(user.email);
+
+    await prisma.securityLog.create({
+      data: {
+        userId: user.userId,
+        action: 'PASSWORD_RESET',
+        ipAddress: extractClientIp(req) || 'unknown',
+        result: 'SUCCESS',
+        details: 'Password reset completed via OTP; all active sessions revoked.',
+      },
+    }).catch(() => {});
+
     return res.json({
       success: true,
-      message: 'Your password has been successfully updated. You can now sign in with your new password.',
+      message: 'Your password has been successfully updated. All previous sessions have been signed out.',
     });
   } catch (error) {
     console.error('[resetPasswordOtpHandler Error]:', error);
@@ -1538,6 +1587,67 @@ export const verifySudoOtpHandler = async (req, res) => {
   } catch (error) {
     console.error('[verifySudoOtpHandler Error]:', error);
     return res.status(500).json({ error: 'Failed to verify privileged authorization code.' });
+  }
+};
+
+/**
+ * GET /api/auth/security-action?token=<jwt>&choice=confirm|secure
+ * Handles "Yes, this was me" and "No, this wasn't me (Revoke Sessions & Reset)" email links.
+ */
+export const securityActionHandler = async (req, res) => {
+  const token = String(req.query.token || '').trim();
+  const choice = String(req.query.choice || '').trim().toLowerCase();
+
+  if (!token || !['confirm', 'secure'].includes(choice)) {
+    return res.redirect(`${FRONTEND_URL}/login?securityNotice=invalid_link`);
+  }
+
+  try {
+    const decoded = verifySecurityActionToken(token);
+    const clientIp = extractClientIp(req) || 'unknown';
+
+    if (choice === 'confirm') {
+      await prisma.securityLog.create({
+        data: {
+          userId: decoded.userId,
+          action: 'SECURITY_ALERT_CONFIRMED_BY_USER',
+          ipAddress: clientIp.slice(0, 45),
+          result: 'SUCCESS',
+          details: JSON.stringify({
+            alertType: decoded.alertType,
+            reportedIp: decoded.ipAddress,
+            message: `User confirmed activity from ${decoded.ipAddress} as legitimate.`,
+          }),
+        },
+      }).catch(() => {});
+
+      return res.redirect(`${FRONTEND_URL}/dashboard?tab=security&securityNotice=confirmed`);
+    }
+
+    // choice === 'secure': Immediately revoke ALL active RefreshTokens & send user to password reset
+    const revoked = await prisma.refreshToken.deleteMany({
+      where: { userId: decoded.userId },
+    });
+
+    await prisma.securityLog.create({
+      data: {
+        userId: decoded.userId,
+        action: 'SECURITY_ALERT_ESCALATED_REVOKE',
+        ipAddress: clientIp.slice(0, 45),
+        result: 'SUCCESS',
+        details: JSON.stringify({
+          alertType: decoded.alertType,
+          reportedIp: decoded.ipAddress,
+          revokedSessions: revoked.count,
+          message: `User reported unrecognized activity from ${decoded.ipAddress}; revoked ${revoked.count} active session(s) and initiated password reset.`,
+        }),
+      },
+    }).catch(() => {});
+
+    return res.redirect(`${FRONTEND_URL}/forgot-password?alert=secured`);
+  } catch (err) {
+    console.warn('[securityActionHandler Warn]:', err.message);
+    return res.redirect(`${FRONTEND_URL}/forgot-password?alert=expired_link`);
   }
 };
 

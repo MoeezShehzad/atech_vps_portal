@@ -1,5 +1,5 @@
 import prisma from '../lib/prisma.js';
-import { parseSecurityLogMeta, parseUserAgent } from '../services/deviceGeoService.js';
+import { parseSecurityLogMeta, parseUserAgent, computePasswordAgeWarning } from '../services/deviceGeoService.js';
 import { extractClientIp } from '../services/auditLogService.js';
 
 /**
@@ -17,10 +17,12 @@ export async function getSecurityOverview(req, res) {
       prisma.user.findUnique({
         where: { userId },
         select: {
+          userId: true,
           email: true,
           fullName: true,
           emailVerified: true,
           provider: true,
+          passwordHash: true,
           lastLoginAt: true,
           createdAt: true,
         },
@@ -54,9 +56,12 @@ export async function getSecurityOverview(req, res) {
     if (user.provider === 'GOOGLE' || user.emailVerified) score += 10;
     if (recentAlerts === 0) score += 5;
 
+    const passwordAgeWarning = await computePasswordAgeWarning(user);
+
     return res.json({
       success: true,
       securityScore: score,
+      passwordAgeWarning,
       account: {
         email: user.email,
         emailVerified: user.emailVerified,

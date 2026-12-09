@@ -18,6 +18,7 @@ import {
   resetPasswordOtpHandler,
   requestSudoOtpHandler,
   verifySudoOtpHandler,
+  securityActionHandler,
 } from '../controllers/authController.js';
 import { authenticateToken } from '../middleware/authMiddleware.js';
 
@@ -31,6 +32,7 @@ router.post('/login', login);
 router.post('/resend-verification', resendVerificationHandler);
 router.post('/forgot-password', forgotPasswordHandler);
 router.post('/reset-password', resetPasswordHandler);
+router.get('/security-action', securityActionHandler);
 
 // --- OTP AUTHENTICATION & VERIFICATION ROUTES ---
 router.post('/send-otp', sendOtpHandler);

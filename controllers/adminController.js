@@ -944,22 +944,82 @@ export async function deleteIpFromPool(req, res) {
  */
 export async function getSecurityThreats(req, res) {
   try {
-    const failedLogins = await prisma.securityLog.findMany({
-      where: { result: 'FAILED' },
-      take: 50,
-      orderBy: { timestamp: 'desc' },
-      include: { user: { select: { email: true } } },
-    });
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [failedLogins, alertEvents, bannedLogs] = await Promise.all([
+      prisma.securityLog.findMany({
+        where: { result: 'FAILED' },
+        take: 100,
+        orderBy: { timestamp: 'desc' },
+        include: { user: { select: { email: true } } },
+      }),
+      prisma.securityLog.findMany({
+        where: {
+          action: {
+            in: [
+              'FAILED_LOGIN_ALERT_SENT',
+              'SECURITY_ALERT_ESCALATED_REVOKE',
+              'BRUTE_FORCE_DETECTED',
+              'HTTP_FLOOD_DETECTED',
+            ],
+          },
+        },
+        take: 50,
+        orderBy: { timestamp: 'desc' },
+        include: { user: { select: { email: true } } },
+      }),
+      prisma.activityLog.findMany({
+        where: { action: 'ADMIN_BAN_IP' },
+        take: 50,
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    // Group repeat offender IPs (>= 3 failures in last 24h)
+    const offenderMap = new Map();
+    for (const f of failedLogins) {
+      if (new Date(f.timestamp) < since24h) continue;
+      const ip = f.ipAddress || 'Unknown';
+      const entry = offenderMap.get(ip) || { ipAddress: ip, attempts24h: 0, targetedAccounts: new Set(), lastSeen: f.timestamp };
+      entry.attempts24h += 1;
+      if (f.user?.email) entry.targetedAccounts.add(f.user.email);
+      if (new Date(f.timestamp) > new Date(entry.lastSeen)) entry.lastSeen = f.timestamp;
+      offenderMap.set(ip, entry);
+    }
+
+    const repeatOffenders = Array.from(offenderMap.values())
+      .filter((o) => o.attempts24h >= 3)
+      .map((o) => ({
+        ipAddress: o.ipAddress,
+        attempts24h: o.attempts24h,
+        targetedAccounts: Array.from(o.targetedAccounts),
+        lastSeen: o.lastSeen,
+      }))
+      .sort((a, b) => b.attempts24h - a.attempts24h);
 
     res.json({
       success: true,
-      threats: failedLogins.map((f) => ({
+      threats: failedLogins.slice(0, 50).map((f) => ({
         id: f.logId.toString(),
         action: f.action,
         ipAddress: f.ipAddress || 'Unknown',
         targetUser: f.user?.email || 'N/A',
         details: f.details || '',
         timestamp: f.timestamp,
+      })),
+      repeatOffenders,
+      recentAlerts: alertEvents.map((a) => ({
+        id: a.logId.toString(),
+        action: a.action,
+        severity: a.result,
+        ipAddress: a.ipAddress || 'Unknown',
+        targetUser: a.user?.email || 'N/A',
+        details: a.details || '',
+        timestamp: a.timestamp,
+      })),
+      bannedIps: bannedLogs.map((b) => ({
+        id: b.activityId.toString(),
+        details: b.details || '',
+        createdAt: b.createdAt,
       })),
     });
   } catch (error) {

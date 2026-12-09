@@ -1621,6 +1621,31 @@ export async function sendTeamInvitationEmail({
   }
 }
 
+const API_PUBLIC_URL = process.env.BACKEND_URL || process.env.SERVER_URL || APP_URL;
+
+function buildSecurityActionLinksHtml(actionToken) {
+  if (!actionToken) return '';
+  const confirmUrl = `${API_PUBLIC_URL}/api/auth/security-action?token=${encodeURIComponent(actionToken)}&choice=confirm`;
+  const secureUrl = `${API_PUBLIC_URL}/api/auth/security-action?token=${encodeURIComponent(actionToken)}&choice=secure`;
+  return `
+    <div style="margin:18px 0;padding:12px 14px;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;text-align:center;">
+      <p style="margin:0 0 10px 0;font-size:12px;color:#475569;font-weight:600;">Quick Action — Did you recognize this activity?</p>
+      <a href="${confirmUrl}" style="display:inline-block;margin:4px 6px;padding:8px 14px;border-radius:6px;background-color:#ecfdf5;color:#047857;border:1px solid #a7f3d0;text-decoration:none;font-size:12px;font-weight:600;">Yes, this was me</a>
+      <a href="${secureUrl}" style="display:inline-block;margin:4px 6px;padding:8px 14px;border-radius:6px;background-color:#fef2f2;color:#b91c1c;border:1px solid #fecaca;text-decoration:none;font-size:12px;font-weight:600;">No, this wasn&apos;t me (Revoke Sessions &amp; Reset)</a>
+    </div>
+  `;
+}
+
+function buildSecurityReassuranceNotesHtml() {
+  return `
+    <div style="margin-top:20px;padding-top:14px;border-top:1px solid #e2e8f0;font-size:11.5px;line-height:1.6;color:#64748b;">
+      <p style="margin:0 0 6px 0;">&bull; If this wasn&apos;t you, you can safely ignore this message &mdash; we blocked the attempt and your account is safe.</p>
+      <p style="margin:0 0 6px 0;">&bull; Never share your password or verification codes with anyone; ATech staff will never ask for them.</p>
+      <p style="margin:0;">&bull; For your security, change your password every 90 days and never reuse it on other sites.</p>
+    </div>
+  `;
+}
+
 /**
  * Security Alert: Unrecognized Device or Location Sign-In Notification
  */
@@ -1630,38 +1655,44 @@ export async function sendNewDeviceLoginEmail({
   deviceLabel = 'Unknown Device',
   deviceType = 'Desktop',
   location = 'Unknown Location',
+  isp = null,
   ipAddress = 'Unknown IP',
   method = 'Password',
   date = '',
   time = '',
+  utcLabel = '',
+  actionToken = null,
 }) {
-  const securityUrl = `${APP_URL}/dashboard?tab=security`;
+  const resetUrl = `${APP_URL}/forgot-password`;
+  const timeDisplay = utcLabel ? `${utcLabel} (Local: ${date} ${time})` : `${date} ${time}`;
   const html = wrapEmailTemplate({
-    title: 'New Sign-In Detected on Your Account',
+    title: 'New Sign-In Detected on Your ATech Account',
     subtitle: `Hi ${escapeHtml(fullName)},`,
     categoryBadge: 'Security Alert',
     contentHtml: `
-      <p style="margin-top:0;">We noticed a sign-in to your <strong>ATC Cloud</strong> account from a new device or location.</p>
-      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:20px 0;">
+      <p style="margin-top:0;">We noticed a successful sign-in to your <strong>ATech Cloud</strong> account from a device or location we haven&apos;t seen before.</p>
+      <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:18px 0;">
         <table style="width:100%;border-collapse:collapse;font-size:13px;color:#0f172a;">
-          <tr><td style="padding:5px 0;color:#64748b;width:130px;"><strong>Device:</strong></td><td>${escapeHtml(deviceLabel)} (${escapeHtml(deviceType)})</td></tr>
-          <tr><td style="padding:5px 0;color:#64748b;"><strong>Location:</strong></td><td>${escapeHtml(location)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;width:140px;"><strong>Account:</strong></td><td>${escapeHtml(email)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Device / Browser:</strong></td><td>${escapeHtml(deviceLabel)} (${escapeHtml(deviceType)})</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Location:</strong></td><td>${escapeHtml(location)}${isp ? ` (${escapeHtml(isp)})` : ''}</td></tr>
           <tr><td style="padding:5px 0;color:#64748b;"><strong>IP Address:</strong></td><td style="font-family:monospace;">${escapeHtml(ipAddress)}</td></tr>
-          <tr><td style="padding:5px 0;color:#64748b;"><strong>Method:</strong></td><td>${escapeHtml(method)}</td></tr>
-          <tr><td style="padding:5px 0;color:#64748b;"><strong>Date &amp; Time:</strong></td><td style="font-family:monospace;">${escapeHtml(date)} ${escapeHtml(time)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Sign-In Method:</strong></td><td>${escapeHtml(method)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Time:</strong></td><td style="font-family:monospace;">${escapeHtml(timeDisplay)}</td></tr>
         </table>
       </div>
-      <p style="font-size:13px;color:#475569;">If this was you, you can safely ignore this message. If you don&apos;t recognize this activity, click below immediately to <strong>revoke this device session</strong> and update your password.</p>
+      ${buildSecurityActionLinksHtml(actionToken)}
+      ${buildSecurityReassuranceNotesHtml()}
     `,
-    ctaText: 'Review Active Devices & Security Logs',
-    ctaUrl: securityUrl,
+    ctaText: 'Secure my account',
+    ctaUrl: resetUrl,
   });
 
   try {
     const info = await transporterAlerts.sendMail({
-      from: `"ATC Cloud Security" <${ALERTS_EMAIL}>`,
+      from: `"ATech Cloud Security" <${ALERTS_EMAIL}>`,
       to: email,
-      subject: `Security Alert: New sign-in from ${deviceLabel} (${location})`,
+      subject: `Security alert: new sign-in to your ATech account (${deviceLabel})`,
       html,
     });
     console.log(`[Security Alert] New-device login email sent to ${email} (ID: ${info.messageId})`);
@@ -1674,13 +1705,16 @@ export async function sendNewDeviceLoginEmail({
 
 /**
  * Security Alert: Multiple Failed Login Attempts Detected on Customer Account
- * Smart-throttled alert sent to the customer (and escalated to admin at high severity).
+ * Smart-throttled (max 1 per account per 30 min) with UTC+local time, IP, location,
+ * device/browser, blocked attempt count, soft-lockout notice, "Secure my account" CTA,
+ * "This was me / This wasn't me" links, and 3 reassurance safety notes.
  */
 export async function sendFailedLoginAlertEmail({
   email,
   fullName = 'Customer',
   attemptCount = 3,
-  severity = 'WARNING', // 'WARNING' (3+) | 'CRITICAL' (8+)
+  windowMinutes = 5,
+  severity = 'WARNING', // 'WARNING' (3+) | 'CRITICAL' (5+ lockout)
   deviceLabel = 'Unknown Device',
   deviceType = 'Desktop',
   location = 'Unknown Location',
@@ -1688,49 +1722,49 @@ export async function sendFailedLoginAlertEmail({
   ipAddress = 'Unknown IP',
   date = '',
   time = '',
+  utcLabel = '',
   lockedMinutes = 0,
+  actionToken = null,
 }) {
-  const securityUrl = `${APP_URL}/dashboard?tab=security`;
-  const isCritical = severity === 'CRITICAL';
+  const resetUrl = `${APP_URL}/forgot-password`;
+  const isCritical = severity === 'CRITICAL' || lockedMinutes > 0;
   const badgeColor = isCritical ? '#dc2626' : '#d97706';
   const badgeBg = isCritical ? '#fef2f2' : '#fffbeb';
+  const timeDisplay = utcLabel ? `${utcLabel} (Local: ${date} ${time})` : `${date} ${time}`;
 
   const html = wrapEmailTemplate({
     title: isCritical
-      ? 'Urgent: Brute-Force Login Attempts Blocked'
-      : 'Suspicious Failed Login Attempts Detected',
+      ? 'Unusual Sign-In Attempts Temporarily Blocked'
+      : 'Unusual Sign-In Attempts Detected on Your Account',
     subtitle: `Hi ${escapeHtml(fullName)},`,
-    categoryBadge: isCritical ? 'Critical Security Alert' : 'Security Warning',
+    categoryBadge: isCritical ? 'Security Alert — Lockout Active' : 'Security Alert',
     contentHtml: `
       <div style="background-color:${badgeBg};border-left:4px solid ${badgeColor};border-radius:6px;padding:12px 14px;margin:0 0 18px 0;font-size:13px;color:#0f172a;">
-        <strong>${escapeHtml(String(attemptCount))} failed sign-in attempt${attemptCount === 1 ? '' : 's'}</strong> were detected on your account <strong>${escapeHtml(email)}</strong> within the last 15 minutes.${lockedMinutes > 0 ? ` We have temporarily blocked further attempts from this IP for <strong>${lockedMinutes} minutes</strong> to protect your account.` : ''}
+        <strong>${escapeHtml(String(attemptCount))} failed sign-in attempt${attemptCount === 1 ? '' : 's'}</strong> were blocked on your ATech account (<strong>${escapeHtml(email)}</strong>) within the last ${escapeHtml(String(windowMinutes))} minutes.${lockedMinutes > 0 ? ` To protect your account, we have applied a <strong>temporary ${escapeHtml(String(lockedMinutes))}-minute soft lockout</strong> for sign-in attempts from this source IP.` : ''}
       </div>
       <div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:18px 0;">
         <table style="width:100%;border-collapse:collapse;font-size:13px;color:#0f172a;">
-          <tr><td style="padding:5px 0;color:#64748b;width:140px;"><strong>Targeted Email:</strong></td><td>${escapeHtml(email)}</td></tr>
-          <tr><td style="padding:5px 0;color:#64748b;"><strong>Source IP Address:</strong></td><td style="font-family:monospace;font-weight:700;color:${badgeColor};">${escapeHtml(ipAddress)}</td></tr>
-          <tr><td style="padding:5px 0;color:#64748b;"><strong>Location:</strong></td><td>${escapeHtml(location)}${isp ? ` (${escapeHtml(isp)})` : ''}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;width:150px;"><strong>Targeted Account:</strong></td><td>${escapeHtml(email)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Attempts Blocked:</strong></td><td style="font-weight:700;color:${badgeColor};">${escapeHtml(String(attemptCount))} in ${escapeHtml(String(windowMinutes))} min</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Approx. IP Address:</strong></td><td style="font-family:monospace;font-weight:700;">${escapeHtml(ipAddress)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Approx. Location:</strong></td><td>${escapeHtml(location)}${isp ? ` (${escapeHtml(isp)})` : ''}</td></tr>
           <tr><td style="padding:5px 0;color:#64748b;"><strong>Device / Browser:</strong></td><td>${escapeHtml(deviceLabel)} (${escapeHtml(deviceType)})</td></tr>
-          <tr><td style="padding:5px 0;color:#64748b;"><strong>Date &amp; Time:</strong></td><td style="font-family:monospace;">${escapeHtml(date)} ${escapeHtml(time)}</td></tr>
+          <tr><td style="padding:5px 0;color:#64748b;"><strong>Time:</strong></td><td style="font-family:monospace;">${escapeHtml(timeDisplay)}</td></tr>
         </table>
       </div>
-      <p style="font-size:13px;color:#475569;margin-bottom:0;">
-        <strong>Was this you?</strong> If you simply mistyped your password, you can safely ignore this message.<br/>
-        <strong>Wasn&apos;t you?</strong> Your password was <em>not</em> accepted, so your account remains safe — however, we recommend reviewing your Security &amp; Logs dashboard and ensuring you use a strong, unique password.
-      </p>
+      ${buildSecurityActionLinksHtml(actionToken)}
+      ${buildSecurityReassuranceNotesHtml()}
     `,
-    ctaText: 'Review Security Logs & Active Devices',
-    ctaUrl: securityUrl,
+    ctaText: 'Secure my account',
+    ctaUrl: resetUrl,
   });
 
   try {
     const info = await transporterAlerts.sendMail({
-      from: `"ATC Cloud Security" <${ALERTS_EMAIL}>`,
+      from: `"ATech Cloud Security" <${ALERTS_EMAIL}>`,
       to: email,
       ...(isCritical && ALERTS_EMAIL && ALERTS_EMAIL !== email ? { bcc: ALERTS_EMAIL } : {}),
-      subject: isCritical
-        ? `[URGENT] ${attemptCount} failed login attempts on ${email} from ${ipAddress}`
-        : `Security Alert: Failed login attempts on ${email} (${ipAddress})`,
+      subject: 'Security alert: unusual sign-in attempts on your ATech account',
       html,
     });
     console.log(`[Security Alert] Failed-login (${severity}) email sent to ${email} for IP ${ipAddress} (ID: ${info.messageId})`);
