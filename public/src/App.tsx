@@ -15,6 +15,7 @@ const AboutUs = lazy(() => import('./pages/AboutUs'));
 const Services = lazy(() => import('./pages/Services'));
 const ContactUs = lazy(() => import('./pages/ContactUs'));
 const Pricing = lazy(() => import('./pages/Pricing'));
+const Support = lazy(() => import('./pages/Support'));
 const Login = lazy(() => import('./pages/Login'));
 const Signup = lazy(() => import('./pages/Signup'));
 const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
@@ -94,6 +95,7 @@ function AppContent() {
               <Link to="/about" className="hover:text-blue-600 transition-colors">About Us</Link>
               <Link to="/services" className="hover:text-blue-600 transition-colors">Services</Link>
               <Link to="/pricing" className="hover:text-blue-600 transition-colors">Pricing</Link>
+              <Link to="/support" className="hover:text-blue-600 transition-colors">Support</Link>
               <Link to="/contact" className="hover:text-blue-600 transition-colors">Contact</Link>
 
               {/* Render Dashboard ONLY when signed in */}
@@ -156,6 +158,7 @@ function AppContent() {
                 <Link to="/about" className="py-1.5 hover:text-blue-600">About Us</Link>
                 <Link to="/services" className="py-1.5 hover:text-blue-600">Services</Link>
                 <Link to="/pricing" className="py-1.5 hover:text-blue-600">Pricing</Link>
+                <Link to="/support" className="py-1.5 hover:text-blue-600">Support</Link>
                 <Link to="/contact" className="py-1.5 hover:text-blue-600">Contact</Link>
                 {isLoggedIn && (
                   <Link to="/dashboard" className="py-1.5 text-blue-600 font-bold">Dashboard</Link>
@@ -202,6 +205,7 @@ function AppContent() {
             <Route path="/about" element={<AboutUs />} />
             <Route path="/services" element={<Services />} />
             <Route path="/pricing" element={<Pricing />} />
+            <Route path="/support" element={<Support />} />
             <Route path="/contact" element={<ContactUs />} />
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<Signup />} />

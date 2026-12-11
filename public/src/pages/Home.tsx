@@ -6,18 +6,13 @@ import {
   Cpu,
   Check,
   Zap,
-  ShieldCheck,
   ChevronRight,
   Star,
   ExternalLink,
   Camera,
   HardDrive,
-  KeyRound,
-  SquareTerminal,
   Users,
-  Globe,
   Boxes,
-  Network,
   MemoryStick,
   Gauge,
   Lock,
@@ -34,6 +29,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { fetchVpsPlans } from '../services/pricingApi';
 import AnimatedCloudTerminal from '../components/AnimatedCloudTerminal';
 import { TopologyIllustration, DataCenterIllustration } from '../components/home/InfraIllustrations';
+import FeaturesBento from '../components/home/FeaturesBento';
 
 const GOOGLE_REVIEWS_URL = "https://www.google.com/maps/place/Analytical+Technical+Consulting/@41.6493404,-88.1755207,17z/data=!3m1!4b1!4m6!3m5!1s0x258bf3e100baa53b:0xdad95528ab037483!8m2!3d41.6493364!4d-88.1729458!16s%2Fg%2F11y56zr_t0?entry=ttu&g_ep=EgoyMDI2MTAyMC4wIKXMDSoASAFQAw%3D%3D";
 
@@ -78,54 +74,6 @@ const IMAGES = [
   { name: 'Nginx', category: 'Web server', icon: '🚀' },
   { name: 'Node.js LTS', category: 'Runtime', icon: '🟢' },
   { name: 'PostgreSQL', category: 'Database', icon: '🐘' },
-];
-
-const BUILDING_BLOCKS = [
-  {
-    icon: Server, group: 'Compute', title: 'Cloud Instances',
-    desc: 'KVM-class virtual machines with dedicated vCPU, ECC memory and full root or Administrator access.',
-    meta: '2 – 16 vCPU',
-  },
-  {
-    icon: HardDrive, group: 'Storage', title: 'Block Storage Volumes',
-    desc: 'Attach extra SSD volumes to any instance and resize as your data grows, independent of compute.',
-    meta: 'SSD-backed',
-  },
-  {
-    icon: Camera, group: 'Storage', title: 'Snapshots & Backups',
-    desc: 'Point-in-time snapshots included with every plan. Roll back a bad deploy in a couple of clicks.',
-    meta: 'Up to 5 included',
-  },
-  {
-    icon: ShieldCheck, group: 'Networking', title: 'Cloud Firewall',
-    desc: 'Stateful inbound and outbound rules per instance, managed from the console instead of iptables.',
-    meta: 'Per-instance rules',
-  },
-  {
-    icon: Network, group: 'Networking', title: 'Dedicated Public IPv4',
-    desc: 'Every instance gets its own public address from our IP pool, ready for DNS the moment it boots.',
-    meta: '1 IPv4 included',
-  },
-  {
-    icon: KeyRound, group: 'Access', title: 'SSH Key Management',
-    desc: 'Store ED25519 and RSA keys once and inject them into new instances automatically at provision time.',
-    meta: 'ED25519 / RSA',
-  },
-  {
-    icon: SquareTerminal, group: 'Access', title: 'Browser Console & Desktop',
-    desc: 'Out-of-band terminal and remote desktop in the browser. Recover a locked-out server without SSH.',
-    meta: 'No client needed',
-  },
-  {
-    icon: Users, group: 'Governance', title: 'Teams & Audit Logs',
-    desc: 'Invite teammates into a shared workspace, with role-based access and a full activity trail.',
-    meta: 'Role-based access',
-  },
-  {
-    icon: Globe, group: 'Platform', title: 'Managed Websites',
-    desc: 'Host sites on your own instances with domains, SSL and web stacks handled from the same portal.',
-    meta: 'Auto SSL',
-  },
 ];
 
 const STACK_LAYERS = [
@@ -371,26 +319,7 @@ export default function Home() {
             </div>
           </div>
 
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-px bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-            {BUILDING_BLOCKS.map(({ icon: Icon, group, title, desc, meta }) => (
-              <div
-                key={title}
-                className="group relative p-7 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900/60 transition-colors"
-              >
-                <div className="flex items-start justify-between">
-                  <div className="w-10 h-10 rounded-lg bg-blue-50 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center ring-1 ring-blue-100 dark:ring-blue-500/20 group-hover:bg-blue-600 group-hover:text-white transition-colors">
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">{group}</span>
-                </div>
-                <h3 className="mt-5 text-base font-semibold text-slate-950 dark:text-white">{title}</h3>
-                <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{desc}</p>
-                <div className="mt-5 inline-flex items-center gap-1.5 rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-1 text-[11px] text-slate-600 dark:text-slate-300" style={MONO}>
-                  {meta}
-                </div>
-              </div>
-            ))}
-          </div>
+          <FeaturesBento />
         </div>
       </section>
 
