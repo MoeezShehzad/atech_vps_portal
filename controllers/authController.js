@@ -20,6 +20,7 @@ import {
 } from '../services/deviceGeoService.js';
 import { extractClientIp } from '../services/auditLogService.js';
 import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
+import { recordTermsAcceptance } from '../services/billingPolicyService.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
 const JWT_SECRET = process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
@@ -491,6 +492,15 @@ export const register = async (req, res) => {
 
     // Auto-link pending team invitations
     await autoLinkPendingInvites(newUser.userId, newUser.email);
+
+    // Record tamper-evident Terms of Contract acceptance (UTC timestamp + IP + User-Agent)
+    recordTermsAcceptance({
+      customerId: newUser.userId,
+      email: newUser.email,
+      source: req.body?.termsSource || (cardData ? 'TRIAL_SIGNUP' : 'SIGNUP_OR_CHECKOUT'),
+      ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '',
+      userAgent: req.headers['user-agent'] || '',
+    }).catch((err) => console.warn('[TermsAcceptance] Non-blocking log warning:', err.message));
 
     let trialResult = null;
     if (cardData && cardData.cardNumber) {

@@ -54,6 +54,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
 import { calculatePlanCustomPrice } from '../services/pricingApi';
 import Sidebar from '../components/Sidebar';
+import BillingOverdueBanner from '../components/BillingOverdueBanner';
 import AccountSettings from '../components/AccountSettings';
 import NotificationBell from '../components/NotificationBell';
 import ThemeToggle from '../components/ThemeToggle';
@@ -1449,6 +1450,9 @@ export default function Dashboard() {
             </button>
           </div>
         )}
+
+        {/* PERSISTENT OVERDUE / DAY-90 DELETION COUNTDOWN BANNER (WITH DB VIEW AUDIT) */}
+        <BillingOverdueBanner onOpenBilling={() => setActiveTab('billing')} />
 
         {/* RENDER TEAM MANAGEMENT (COMPANY ACCOUNTS) */}
         {activeTab === 'team' && (

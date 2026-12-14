@@ -48,6 +48,39 @@ export async function ensureBillingLifecycleSchema() {
        ALTER TABLE [dbo].[Users] ADD legal_hold BIT NOT NULL CONSTRAINT DF_Users_LegalHold DEFAULT 0;`,
     `IF COL_LENGTH('dbo.Users', 'legal_hold_reason') IS NULL
        ALTER TABLE [dbo].[Users] ADD legal_hold_reason NVARCHAR(500) NULL;`,
+    `IF COL_LENGTH('dbo.Users', 'terms_accepted_at') IS NULL
+       ALTER TABLE [dbo].[Users] ADD terms_accepted_at DATETIME2(3) NULL;`,
+    `IF COL_LENGTH('dbo.Users', 'terms_accepted_ip') IS NULL
+       ALTER TABLE [dbo].[Users] ADD terms_accepted_ip NVARCHAR(64) NULL;`,
+    `IF COL_LENGTH('dbo.Users', 'terms_version') IS NULL
+       ALTER TABLE [dbo].[Users] ADD terms_version NVARCHAR(32) NULL;`,
+
+    `IF OBJECT_ID('dbo.Terms_Acceptance_Logs', 'U') IS NULL
+     CREATE TABLE [dbo].[Terms_Acceptance_Logs] (
+       acceptance_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+       customer_id   INT           NOT NULL,
+       email         NVARCHAR(255) NOT NULL,
+       terms_version NVARCHAR(32)  NOT NULL DEFAULT 'v2026-04',
+       terms_url     NVARCHAR(255) NOT NULL DEFAULT 'https://www.atechconsult.com/Terms&Conditions',
+       source        NVARCHAR(48)  NOT NULL DEFAULT 'SIGNUP_OR_CHECKOUT',
+       ip_address    NVARCHAR(64)  NULL,
+       user_agent    NVARCHAR(500) NULL,
+       accepted_at   DATETIME2(3)  NOT NULL DEFAULT SYSUTCDATETIME()
+     );`,
+
+    `IF OBJECT_ID('dbo.Billing_Banner_Views', 'U') IS NULL
+     CREATE TABLE [dbo].[Billing_Banner_Views] (
+       view_id               BIGINT IDENTITY(1,1) PRIMARY KEY,
+       customer_id           INT           NOT NULL,
+       subscription_id       INT           NOT NULL,
+       banner_status         NVARCHAR(32)  NOT NULL,
+       outstanding_balance   DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+       deletion_scheduled_at DATETIME2(3)  NULL,
+       ip_address            NVARCHAR(64)  NULL,
+       user_agent            NVARCHAR(500) NULL,
+       viewed_at             DATETIME2(3)  NOT NULL DEFAULT SYSUTCDATETIME(),
+       acknowledged_at       DATETIME2(3)  NULL
+     );`,
 
     `IF OBJECT_ID('dbo.Billing_Subscriptions', 'U') IS NULL
      CREATE TABLE [dbo].[Billing_Subscriptions] (
@@ -314,4 +347,48 @@ export async function updateBillingPolicy(key, value, description = null) {
   );
   policyCache = null;
   return getBillingPolicy(true);
+}
+
+export const CURRENT_TERMS_VERSION = process.env.TERMS_VERSION || 'v2026-04';
+export const CURRENT_TERMS_URL = 'https://www.atechconsult.com/Terms&Conditions';
+
+/**
+ * Persists legal proof of Terms of Contract acceptance (UTC timestamp + IP + User-Agent + version)
+ * both in [Terms_Acceptance_Logs] and on [Users].
+ */
+export async function recordTermsAcceptance({
+  customerId,
+  email,
+  source = 'SIGNUP_OR_CHECKOUT',
+  ipAddress = '',
+  userAgent = '',
+  termsVersion = CURRENT_TERMS_VERSION,
+}) {
+  await ensureBillingLifecycleSchema();
+  const cleanIp = String(ipAddress || '').split(',')[0].trim().slice(0, 64);
+  const cleanUa = String(userAgent || '').trim().slice(0, 500);
+
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO [dbo].[Terms_Acceptance_Logs]
+       (customer_id, email, terms_version, terms_url, source, ip_address, user_agent, accepted_at)
+     VALUES (@P1, @P2, @P3, @P4, @P5, @P6, @P7, SYSUTCDATETIME())`,
+    Number(customerId),
+    String(email || '').slice(0, 255),
+    String(termsVersion).slice(0, 32),
+    CURRENT_TERMS_URL,
+    String(source).slice(0, 48),
+    cleanIp || null,
+    cleanUa || null
+  );
+
+  await prisma.$executeRawUnsafe(
+    `UPDATE [dbo].[Users]
+     SET terms_accepted_at = SYSUTCDATETIME(),
+         terms_accepted_ip = @P2,
+         terms_version = @P3
+     WHERE user_id = @P1`,
+    Number(customerId),
+    cleanIp || null,
+    String(termsVersion).slice(0, 32)
+  );
 }
