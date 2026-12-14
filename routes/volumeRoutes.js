@@ -5,6 +5,7 @@
 
 import express from 'express';
 import authenticateToken from '../middleware/authMiddleware.js';
+import requireActiveVpsAccess from '../middleware/requireActiveVpsAccess.js';
 import {
   getUserVolumes,
   createVolume,
@@ -18,6 +19,7 @@ import {
 const router = express.Router();
 
 router.use(authenticateToken);
+router.use(requireActiveVpsAccess);
 
 // 1. List user's secondary NAS volumes + live usage + threshold alerts
 router.get('/', getUserVolumes);

@@ -1,5 +1,6 @@
 import express from 'express';
 import authenticateToken from '../middleware/authMiddleware.js';
+import requireActiveVpsAccess from '../middleware/requireActiveVpsAccess.js';
 import {
   getSSHKeys,
   addSSHKey,
@@ -12,8 +13,8 @@ const router = express.Router();
 router.use(authenticateToken);
 
 router.get('/', getSSHKeys);
-router.post('/', addSSHKey);
-router.delete('/:keyId', deleteSSHKey);
-router.post('/generate', generateSSHKeyPair);
+router.post('/', requireActiveVpsAccess, addSSHKey);
+router.delete('/:keyId', requireActiveVpsAccess, deleteSSHKey);
+router.post('/generate', requireActiveVpsAccess, generateSSHKeyPair);
 
 export default router;
