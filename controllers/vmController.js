@@ -2463,8 +2463,18 @@ export async function deleteVMFirewallRule(req, res) {
 export async function reactivateVMInstance(req, res) {
   try {
     const userId = req.user?.userId;
+    const { paymentIntentId } = req.body || {};
     const vmId = decodeResourceId(req.params.id);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    // Enforce real Stripe Elements payment — never allow direct uncharged VM reactivation
+    if (!paymentIntentId || !String(paymentIntentId).startsWith('pi_')) {
+      return res.status(402).json({
+        success: false,
+        requiresStripeElements: true,
+        error: 'Real Stripe card payment is required to reactivate this VPS. Please complete payment via Stripe Elements.',
+      });
+    }
 
     const authResult = await getAuthorizedVm(vmId, userId, {
       include: { subscription: true },

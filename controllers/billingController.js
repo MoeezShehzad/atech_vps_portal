@@ -407,9 +407,18 @@ export async function activateTrialSubscription(req, res) {
 export async function reactivateSubscriptionEndpoint(req, res) {
   try {
     const userId = req.user?.userId;
-    const { subscriptionId } = req.body;
+    const { subscriptionId, paymentIntentId } = req.body || {};
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     if (!subscriptionId) return res.status(400).json({ error: 'subscriptionId is required' });
+
+    // Enforce real Stripe Elements payment — never allow free/bypass reactivation
+    if (!paymentIntentId || !String(paymentIntentId).startsWith('pi_')) {
+      return res.status(402).json({
+        success: false,
+        requiresStripeElements: true,
+        error: 'Real Stripe card payment is required to reactivate this subscription. Please complete payment via Stripe Elements.',
+      });
+    }
 
     const result = await reactivateSubscription(subscriptionId, userId);
     return res.json({

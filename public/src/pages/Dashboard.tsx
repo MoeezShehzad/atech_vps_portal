@@ -55,6 +55,7 @@ import { useToast } from '../components/Toast';
 import { calculatePlanCustomPrice } from '../services/pricingApi';
 import Sidebar from '../components/Sidebar';
 import BillingOverdueBanner from '../components/BillingOverdueBanner';
+import StripePaymentModal from '../components/StripePaymentModal';
 import AccountSettings from '../components/AccountSettings';
 import NotificationBell from '../components/NotificationBell';
 import ThemeToggle from '../components/ThemeToggle';
@@ -274,25 +275,19 @@ export default function Dashboard() {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'stopped' | 'paused' | 'suspended'>('all');
   const [reactivatingVmId, setReactivatingVmId] = useState<number | null>(null);
+  const [stripeReactivateVm, setStripeReactivateVm] = useState<{ vmId: number; name: string; planName: string; amountUsd: number } | null>(null);
 
   const handleReactivateVM = async (vmId: number, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    try {
-      setReactivatingVmId(vmId);
-      const res = await apiCall(`/vms/${vmId}/reactivate`, {
-        method: 'POST',
-      });
-      toast.success(res.message || 'Instance reactivated successfully.');
-      await fetchVMs();
-      if (selectedInstance && selectedInstance.vmId === vmId) {
-        setSelectedInstance((prev) => prev ? { ...prev, status: 'stopped', isSuspended: false } : null);
-      }
-    } catch (err: any) {
-      console.error('Reactivation error:', err);
-      toast.error(err.message || 'Failed to reactivate instance. Please check your billing method.');
-    } finally {
-      setReactivatingVmId(null);
-    }
+    const target =
+      instances.find((i) => i.vmId === vmId) ||
+      (selectedInstance && selectedInstance.vmId === vmId ? selectedInstance : null);
+    setStripeReactivateVm({
+      vmId,
+      name: target?.name || `VPS #${vmId}`,
+      planName: (target as any)?.planName || (target as any)?.plan || 'Cloud VPS',
+      amountUsd: Number(target?.monthlyPrice || 0),
+    });
   };
 
   // Modals state
@@ -4461,6 +4456,30 @@ export default function Dashboard() {
             </form>
           </div>
         </div>
+      )}
+
+      {stripeReactivateVm && (
+        <StripePaymentModal
+          open={Boolean(stripeReactivateVm)}
+          onClose={() => setStripeReactivateVm(null)}
+          onSuccess={async () => {
+            const vmId = stripeReactivateVm.vmId;
+            setStripeReactivateVm(null);
+            toast.success('Payment verified via Stripe! VPS reactivated and all controls unlocked.');
+            await fetchVMs();
+            if (selectedInstance && selectedInstance.vmId === vmId) {
+              setSelectedInstance((prev) => (prev ? { ...prev, status: 'stopped', isSuspended: false } : null));
+            }
+          }}
+          subscriptionId={stripeReactivateVm.vmId}
+          source="vm"
+          planName={`${stripeReactivateVm.planName} (${stripeReactivateVm.name})`}
+          amountUsd={stripeReactivateVm.amountUsd}
+          customerEmail={user?.email}
+          customerName={user?.fullName}
+          title="Reactivate VPS via Stripe"
+          subtitle={`${stripeReactivateVm.name} · Real Stripe Card Charge`}
+        />
       )}
 
     </div>

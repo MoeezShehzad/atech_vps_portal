@@ -21,6 +21,7 @@ import MediaActionModal, {
   type MediaModalState,
 } from './MediaActionModal';
 import ImageLightboxModal from './ImageLightboxModal';
+import StripePaymentModal from './StripePaymentModal';
 
 interface SSHKeyItem {
   keyId: number;
@@ -306,24 +307,12 @@ export default function AccountSettings() {
     }
   };
 
+  const [showStripeReactivateModal, setShowStripeReactivateModal] = useState(false);
+
   const handleReactivateSubscription = async () => {
     if (!subInfo) return;
-    try {
-      setSubActionLoading(true);
-      const res = await apiCall('/billing/reactivate-subscription', {
-        method: 'POST',
-        body: JSON.stringify({ subscriptionId: subInfo.subscriptionId }),
-      });
-      setMessage({
-        type: 'success',
-        text: res.message || 'Subscription successfully reactivated! Your servers are ready to power on.',
-      });
-      await fetchSubscriptionInfo();
-    } catch (err: any) {
-      setMessage({ type: 'error', text: err.message || 'Failed to reactivate subscription.' });
-    } finally {
-      setSubActionLoading(false);
-    }
+    // Always open real Stripe Elements modal so customer pays via Stripe
+    setShowStripeReactivateModal(true);
   };
 
   useEffect(() => {
@@ -1632,6 +1621,29 @@ export default function AccountSettings() {
         caption={previewImage?.caption}
         onClose={() => setPreviewImage(null)}
       />
+
+      {subInfo && (
+        <StripePaymentModal
+          open={showStripeReactivateModal}
+          onClose={() => setShowStripeReactivateModal(false)}
+          onSuccess={async () => {
+            setShowStripeReactivateModal(false);
+            setMessage({
+              type: 'success',
+              text: 'Payment verified via Stripe! Subscription reactivated and all VM controls unlocked.',
+            });
+            await fetchSubscriptionInfo();
+          }}
+          subscriptionId={subInfo.subscriptionId}
+          source="portal"
+          planName={subInfo.planName}
+          amountUsd={Number(subInfo.monthlyPrice || 0)}
+          customerEmail={profile?.email}
+          customerName={profile?.fullName}
+          title="Reactivate Subscription via Stripe"
+          subtitle={`${subInfo.planName} · Real Stripe Card Charge`}
+        />
+      )}
     </div>
   );
 }

@@ -333,6 +333,7 @@ router.post('/subscriptions/:id/create-payment-intent', async (req, res) => {
     await ensureBillingLifecycleSchema();
     const userId = Number(req.user.userId || req.user.id);
     const isPortalSub = req.body?.source === 'portal';
+    const isVmSource = req.body?.source === 'vm';
     const user = await prisma.user.findUnique({ where: { userId } });
     if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
 
@@ -341,7 +342,30 @@ router.post('/subscriptions/:id/create-payment-intent', async (req, res) => {
     let lifecycleSubId = null;
     let portalSubId = null;
 
-    if (isPortalSub) {
+    if (isVmSource) {
+      const vm = await prisma.virtualMachine.findFirst({
+        where: { vmId: Number(req.params.id), userId },
+        include: { subscription: { include: { plan: true } } },
+      });
+      if (!vm) return res.status(404).json({ success: false, error: 'VM not found.' });
+      portalSubId = vm.subscriptionId || null;
+      planName = vm.subscription?.plan?.name || vm.vmName || 'Cloud VPS';
+
+      const linkedLc = await prisma.$queryRawUnsafe(
+        `SELECT TOP 1 subscription_id, outstanding_balance FROM [dbo].[Billing_Subscriptions]
+         WHERE customer_id = @P1 AND (vps_id = @P2 OR plan_id = @P3) AND outstanding_balance > 0
+         ORDER BY updated_at DESC`,
+        userId,
+        Number(vm.vmId),
+        Number(vm.subscription?.planId || 0)
+      );
+      if (linkedLc?.[0]?.outstanding_balance > 0) {
+        lifecycleSubId = Number(linkedLc[0].subscription_id);
+        amountDue = roundHalfUp2(Number(linkedLc[0].outstanding_balance));
+      } else {
+        amountDue = roundHalfUp2(Number(vm.subscription?.monthlyPrice || vm.subscription?.plan?.monthlyPrice || 6.99));
+      }
+    } else if (isPortalSub) {
       const pSub = await prisma.subscription.findFirst({
         where: { subscriptionId: Number(req.params.id), userId },
         include: { plan: true },
@@ -423,6 +447,7 @@ router.post('/subscriptions/:id/settle', async (req, res) => {
     const userId = Number(req.user.userId || req.user.id);
     const paymentIntentId = String(req.body?.paymentIntentId || '').trim();
     const isPortalSub = req.body?.source === 'portal';
+    const isVmSource = req.body?.source === 'vm';
 
     if (!paymentIntentId || !paymentIntentId.startsWith('pi_')) {
       return res.status(400).json({
@@ -475,7 +500,7 @@ router.post('/subscriptions/:id/settle', async (req, res) => {
     let lifecycleResult = null;
     const targetLifecycleId = req.body?.lifecycleSubscriptionId
       ? Number(req.body.lifecycleSubscriptionId)
-      : !isPortalSub
+      : !isPortalSub && !isVmSource
       ? Number(req.params.id)
       : null;
 
@@ -506,6 +531,25 @@ router.post('/subscriptions/:id/settle', async (req, res) => {
           data: { status: 'STOPPED' },
         });
       }
+    }
+
+    if (isVmSource) {
+      const targetVmId = Number(req.params.id);
+      const vm = await prisma.virtualMachine.findFirst({ where: { vmId: targetVmId, userId } });
+      if (vm?.subscriptionId) {
+        await prisma.subscription.updateMany({
+          where: { subscriptionId: vm.subscriptionId, userId },
+          data: {
+            status: 'ACTIVE',
+            nextBillingDate: new Date(Date.now() + 30 * 86400000),
+            endDate: new Date(Date.now() + 30 * 86400000),
+          },
+        });
+      }
+      await prisma.virtualMachine.updateMany({
+        where: { userId, vmId: targetVmId, status: 'SUSPENDED' },
+        data: { status: 'STOPPED' },
+      });
     }
 
     if (isPortalSub) {

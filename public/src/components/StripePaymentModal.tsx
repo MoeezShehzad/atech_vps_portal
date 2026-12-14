@@ -42,7 +42,7 @@ export interface StripePaymentModalProps {
   onClose: () => void;
   onSuccess: (result: any) => void;
   subscriptionId: number;
-  source?: 'lifecycle' | 'portal';
+  source?: 'lifecycle' | 'portal' | 'vm';
   planName: string;
   amountUsd: number;
   customerEmail?: string;
