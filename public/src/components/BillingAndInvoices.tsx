@@ -29,6 +29,8 @@ import {
   Loader2
 } from 'lucide-react';
 import { apiCall } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import StripePaymentModal from './StripePaymentModal';
 import { useToast } from './Toast';
 import { jsPDF } from 'jspdf';
 import { formatDate } from '../utils/dateFormatter';
@@ -157,10 +159,18 @@ export default function BillingAndInvoices() {
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
   const [showCardDetails, setShowCardDetails] = useState(false);
   const [revealedCard, setRevealedCard] = useState<any>(null);
+  const { user } = useAuth();
   const [cancellingTrialId, setCancellingTrialId] = useState<number | null>(null);
   const [reactivatingSubId, setReactivatingSubId] = useState<number | null>(null);
+  const [stripeReactivateTarget, setStripeReactivateTarget] = useState<Subscription | null>(null);
 
   const handleReactivateSubscription = async (subscriptionId: number) => {
+    const target = subscriptions.find((s) => s.subscriptionId === subscriptionId);
+    if (target) {
+      // Always charge via real Stripe Elements modal so the customer's real card is charged
+      setStripeReactivateTarget(target);
+      return;
+    }
     try {
       setReactivatingSubId(subscriptionId);
       const res = await apiCall('/billing/reactivate-subscription', {
@@ -926,6 +936,26 @@ export default function BillingAndInvoices() {
             </div>
           </div>
         </div>
+      )}
+
+      {stripeReactivateTarget && (
+        <StripePaymentModal
+          open={Boolean(stripeReactivateTarget)}
+          onClose={() => setStripeReactivateTarget(null)}
+          onSuccess={async () => {
+            setStripeReactivateTarget(null);
+            toast.success('Payment verified via Stripe! Subscription reactivated and all VM controls unlocked.');
+            await fetchBilling();
+          }}
+          subscriptionId={stripeReactivateTarget.subscriptionId}
+          source="portal"
+          planName={stripeReactivateTarget.planName}
+          amountUsd={Number(stripeReactivateTarget.monthlyPrice || 0)}
+          customerEmail={user?.email}
+          customerName={user?.fullName}
+          title="Reactivate Subscription via Stripe"
+          subtitle={`${stripeReactivateTarget.planName} · Instant Access Restoration`}
+        />
       )}
     </div>
   );

@@ -17,7 +17,14 @@ import {
   settleLifecycleBalance,
 } from '../services/billingLifecycleScheduler.js';
 import { generateAndStoreInvoicePdf } from '../services/billingInvoicePdfService.js';
-import { verifyBillingActionToken } from '../lib/billingPenaltyEngine.js';
+import { verifyBillingActionToken, roundHalfUp2 } from '../lib/billingPenaltyEngine.js';
+import {
+  getOrCreateStripeCustomer,
+  createPaymentIntent,
+  retrievePaymentIntent,
+  encodeStripePaymentMethodRef,
+  formatCardBrand,
+} from '../services/stripeService.js';
 
 const router = express.Router();
 
@@ -320,23 +327,209 @@ router.post('/subscriptions/:id/cancel', async (req, res) => {
   }
 });
 
-// 4. Settle Outstanding Balance (Before or After Day 90)
-router.post('/subscriptions/:id/settle', async (req, res) => {
+// 4a. Create REAL Stripe PaymentIntent for Overdue Lifecycle OR Portal Subscription Reactivation
+router.post('/subscriptions/:id/create-payment-intent', async (req, res) => {
   try {
+    await ensureBillingLifecycleSchema();
     const userId = Number(req.user.userId || req.user.id);
-    const sub = await getLifecycleSubscription(req.params.id);
-    if (!sub) return res.status(404).json({ success: false, error: 'Subscription not found.' });
-    if (Number(sub.customer_id) !== userId) {
-      return res.status(403).json({ success: false, error: 'Forbidden.' });
+    const isPortalSub = req.body?.source === 'portal';
+    const user = await prisma.user.findUnique({ where: { userId } });
+    if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
+
+    let amountDue = 0;
+    let planName = 'Cloud VPS Subscription';
+    let lifecycleSubId = null;
+    let portalSubId = null;
+
+    if (isPortalSub) {
+      const pSub = await prisma.subscription.findFirst({
+        where: { subscriptionId: Number(req.params.id), userId },
+        include: { plan: true },
+      });
+      if (!pSub) return res.status(404).json({ success: false, error: 'Subscription not found.' });
+      portalSubId = pSub.subscriptionId;
+      planName = pSub.plan?.name || 'Cloud VPS Subscription';
+
+      // Check if a linked Billing_Subscriptions overdue balance exists (with 10% penalty)
+      const linkedLc = await prisma.$queryRawUnsafe(
+        `SELECT TOP 1 subscription_id, outstanding_balance FROM [dbo].[Billing_Subscriptions]
+         WHERE customer_id = @P1 AND plan_id = @P2 AND outstanding_balance > 0
+         ORDER BY updated_at DESC`,
+        userId,
+        Number(pSub.planId)
+      );
+      if (linkedLc?.[0]?.outstanding_balance > 0) {
+        lifecycleSubId = Number(linkedLc[0].subscription_id);
+        amountDue = roundHalfUp2(Number(linkedLc[0].outstanding_balance));
+      } else {
+        amountDue = roundHalfUp2(Number(pSub.monthlyPrice || pSub.plan?.monthlyPrice || 6.99));
+      }
+    } else {
+      const sub = await getLifecycleSubscription(req.params.id);
+      if (!sub) return res.status(404).json({ success: false, error: 'Subscription not found.' });
+      if (Number(sub.customer_id) !== userId) return res.status(403).json({ success: false, error: 'Forbidden.' });
+      lifecycleSubId = Number(sub.subscription_id);
+      planName = sub.plan_name || 'Cloud VPS Subscription';
+      amountDue = roundHalfUp2(Number(sub.outstanding_balance) > 0 ? Number(sub.outstanding_balance) : Number(sub.package_price));
+
+      // Mark mid-payment lock so Day 90 deletion can NEVER execute mid-checkout
+      await prisma.$executeRawUnsafe(
+        `UPDATE [dbo].[Billing_Subscriptions] SET payment_in_progress = 1 WHERE subscription_id = @P1`,
+        lifecycleSubId
+      );
     }
 
-    const result = await settleLifecycleBalance({
-      subscriptionId: sub.subscription_id,
-      paidAmount: req.body?.amount,
-      providerIntentId: req.body?.providerIntentId || null,
-      actorJob: `customer:${userId}`,
+    const stripeCustomer = await getOrCreateStripeCustomer({
+      email: user.email,
+      name: user.fullName || user.email,
+      userId,
     });
-    return res.json({ success: true, ...result });
+
+    const intent = await createPaymentIntent({
+      amount: amountDue,
+      currency: 'usd',
+      customerId: stripeCustomer.id,
+      customerEmail: user.email,
+      customerName: user.fullName || user.email,
+      setupFutureUsage: 'off_session',
+      metadata: {
+        userId: String(userId),
+        lifecycleSubscriptionId: lifecycleSubId ? String(lifecycleSubId) : '',
+        portalSubscriptionId: portalSubId ? String(portalSubId) : '',
+        planName,
+        type: 'REAL_STRIPE_OVERDUE_SETTLEMENT',
+      },
+    });
+
+    return res.json({
+      success: true,
+      clientSecret: intent.clientSecret,
+      paymentIntentId: intent.paymentIntentId,
+      amount: amountDue,
+      currency: 'USD',
+      planName,
+      lifecycleSubscriptionId: lifecycleSubId,
+      portalSubscriptionId: portalSubId,
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// 4b. Verify REAL Stripe PaymentIntent & Settle Outstanding Balance + Restore VMs
+router.post('/subscriptions/:id/settle', async (req, res) => {
+  try {
+    await ensureBillingLifecycleSchema();
+    const userId = Number(req.user.userId || req.user.id);
+    const paymentIntentId = String(req.body?.paymentIntentId || '').trim();
+    const isPortalSub = req.body?.source === 'portal';
+
+    if (!paymentIntentId || !paymentIntentId.startsWith('pi_')) {
+      return res.status(400).json({
+        success: false,
+        error: 'A verified Stripe PaymentIntent (pi_...) is required to settle this balance.',
+      });
+    }
+
+    // Server-side verification directly against Stripe API
+    const pi = await retrievePaymentIntent(paymentIntentId);
+    if (!pi || pi.status !== 'succeeded') {
+      return res.status(402).json({
+        success: false,
+        error: `Stripe payment has not succeeded (status: ${pi?.status || 'unknown'}).`,
+      });
+    }
+
+    const paidUsd = roundHalfUp2(Number(pi.amount_received || pi.amount || 0) / 100);
+
+    // Save/update tokenized Stripe PaymentMethod on file (encrypted expiry, masked plain columns)
+    const pm = pi.payment_method;
+    if (pm && typeof pm === 'object' && pm.id && pi.customer) {
+      const stripeCustomerId = typeof pi.customer === 'string' ? pi.customer : pi.customer.id;
+      const encryptedRef = encodeStripePaymentMethodRef({
+        stripeCustomerId,
+        stripePaymentMethodId: pm.id,
+        expMonth: pm.card?.exp_month || null,
+        expYear: pm.card?.exp_year || null,
+      });
+      const brand = formatCardBrand(pm.card?.brand || 'card');
+      const last4 = pm.card?.last4 || '0000';
+      const holderName = pm.billing_details?.name || req.user?.fullName || 'Cardholder';
+
+      await prisma.userPaymentMethod.updateMany({ where: { userId }, data: { isDefault: false } });
+      await prisma.userPaymentMethod.create({
+        data: {
+          userId,
+          cardBrand: brand,
+          last4,
+          expMonth: '**',
+          expYear: '****',
+          cardholderName: holderName,
+          encryptedCardNumber: encryptedRef,
+          encryptedCvc: '',
+          isDefault: true,
+        },
+      });
+    }
+
+    let lifecycleResult = null;
+    const targetLifecycleId = req.body?.lifecycleSubscriptionId
+      ? Number(req.body.lifecycleSubscriptionId)
+      : !isPortalSub
+      ? Number(req.params.id)
+      : null;
+
+    if (targetLifecycleId) {
+      const sub = await getLifecycleSubscription(targetLifecycleId);
+      if (!sub) return res.status(404).json({ success: false, error: 'Subscription not found.' });
+      if (Number(sub.customer_id) !== userId) return res.status(403).json({ success: false, error: 'Forbidden.' });
+
+      lifecycleResult = await settleLifecycleBalance({
+        subscriptionId: sub.subscription_id,
+        paidAmount: paidUsd,
+        providerIntentId: pi.id,
+        actorJob: `stripe-elements:${userId}`,
+      });
+
+      // Also restore any matching portal [Subscriptions] & [VirtualMachines] for this customer/VPS
+      await prisma.subscription.updateMany({
+        where: { userId, planId: Number(sub.plan_id), status: 'SUSPENDED' },
+        data: {
+          status: 'ACTIVE',
+          nextBillingDate: new Date(Date.now() + 30 * 86400000),
+          endDate: new Date(Date.now() + 30 * 86400000),
+        },
+      });
+      if (Number(sub.vps_id) > 0) {
+        await prisma.virtualMachine.updateMany({
+          where: { userId, vmId: Number(sub.vps_id), status: 'SUSPENDED' },
+          data: { status: 'STOPPED' },
+        });
+      }
+    }
+
+    if (isPortalSub) {
+      const portalId = Number(req.params.id);
+      await prisma.subscription.updateMany({
+        where: { subscriptionId: portalId, userId },
+        data: {
+          status: 'ACTIVE',
+          nextBillingDate: new Date(Date.now() + 30 * 86400000),
+          endDate: new Date(Date.now() + 30 * 86400000),
+        },
+      });
+      await prisma.virtualMachine.updateMany({
+        where: { userId, subscriptionId: portalId, status: 'SUSPENDED' },
+        data: { status: 'STOPPED' },
+      });
+    }
+
+    return res.json({
+      success: true,
+      paymentIntentId: pi.id,
+      paid: paidUsd,
+      ...(lifecycleResult || { status: 'ACTIVE', dataRestorable: true }),
+    });
   } catch (err) {
     return res.status(400).json({ success: false, error: err.message });
   }

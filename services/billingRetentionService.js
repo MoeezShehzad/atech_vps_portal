@@ -185,51 +185,30 @@ export async function reactivateSubscription(subscriptionId, userId = null, { pa
   const defaultCard = sub.user?.paymentMethods?.[0];
   let txnId = `txn_reactivate_${Date.now()}_${sub.subscriptionId}`;
 
-  // Process payment charge
-  if (defaultCard) {
-    try {
-      const stripeRef = decodeStripePaymentMethodRef(defaultCard.encryptedCardNumber);
-      let stripeRes = null;
-      if (stripeRef && stripeRef.stripePaymentMethodId && stripeRef.stripeCustomerId) {
-        stripeRes = await chargeSavedPaymentMethod({
-          amount: chargeAmount,
-          currency: 'usd',
-          customerId: stripeRef.stripeCustomerId,
-          paymentMethodId: stripeRef.stripePaymentMethodId,
-          customerEmail: sub.user.email,
-          customerName: sub.user.fullName,
-          offSession: true,
-          metadata: {
-            userId: String(sub.userId),
-            subscriptionId: String(sub.subscriptionId),
-            type: 'ONE_CLICK_REACTIVATION',
-          },
-        });
-      } else if (!isStripeLiveMode()) {
-        stripeRes = await processTestCardCharge({
-          amount: chargeAmount,
-          currency: 'usd',
-          cardBrand: defaultCard.cardBrand,
-          last4: defaultCard.last4,
-          expMonth: defaultCard.expMonth,
-          expYear: defaultCard.expYear,
-          customerEmail: sub.user.email,
-          customerName: sub.user.fullName,
-          metadata: {
-            userId: String(sub.userId),
-            subscriptionId: String(sub.subscriptionId),
-            type: 'ONE_CLICK_REACTIVATION',
-          },
-        });
-      } else {
-        throw new Error('Saved card does not have a live Stripe PaymentMethod token attached.');
-      }
-      if (stripeRes && stripeRes.transactionId) {
-        txnId = stripeRes.transactionId;
-      }
-    } catch (chargeErr) {
-      console.warn('[Reactivation Card Charge Notice, internal ledger fallback]:', chargeErr.message);
-    }
+  // Process REAL Stripe payment charge only (never swallow decline or use dummy fallback)
+  if (!defaultCard) {
+    throw new Error('STRIPE_CARD_REQUIRED: Please enter a valid card via Stripe to reactivate this subscription.');
+  }
+  const stripeRef = decodeStripePaymentMethodRef(defaultCard.encryptedCardNumber);
+  if (!stripeRef || !stripeRef.stripePaymentMethodId || !stripeRef.stripeCustomerId) {
+    throw new Error('STRIPE_CARD_REQUIRED: Saved card does not have a live Stripe PaymentMethod token. Please enter your card via Stripe.');
+  }
+  const stripeRes = await chargeSavedPaymentMethod({
+    amount: chargeAmount,
+    currency: 'usd',
+    customerId: stripeRef.stripeCustomerId,
+    paymentMethodId: stripeRef.stripePaymentMethodId,
+    customerEmail: sub.user.email,
+    customerName: sub.user.fullName,
+    offSession: true,
+    metadata: {
+      userId: String(sub.userId),
+      subscriptionId: String(sub.subscriptionId),
+      type: 'ONE_CLICK_REACTIVATION',
+    },
+  });
+  if (stripeRes && stripeRes.transactionId) {
+    txnId = stripeRes.transactionId;
   }
 
   // 1. Settle or Create Official Paid Invoice

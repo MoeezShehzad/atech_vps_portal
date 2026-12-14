@@ -362,23 +362,25 @@ async function defaultProductionChargeAdapter({ sub, invoice, amount, attemptNum
 
   try {
     const res = await chargeSavedPaymentMethod({
-      stripeCustomerId: stripeRef.stripeCustomerId,
-      stripePaymentMethodId: stripeRef.stripePaymentMethodId,
-      amountUsd: roundHalfUp2(amount),
+      amount: roundHalfUp2(amount),
       currency: 'usd',
-      description: `ATC Cloud Auto-Renewal — ${sub.plan_name} (Invoice #${invoice.invoice_number})`,
-      receiptEmail: sub.customer_email,
+      customerId: stripeRef.stripeCustomerId,
+      paymentMethodId: stripeRef.stripePaymentMethodId,
+      customerEmail: sub.customer_email,
+      customerName: sub.customer_name,
+      offSession: true,
       metadata: {
         userId: String(sub.customer_id),
         subscriptionId: String(sub.subscription_id),
         invoiceId: String(invoice.invoice_id),
         attempt: String(attemptNumber),
         idempotencyKey,
+        type: 'AUTOMATED_LIFECYCLE_RENEWAL',
       },
     });
     return {
       success: true,
-      providerIntentId: res?.id || res?.paymentIntentId || null,
+      providerIntentId: res?.transactionId || res?.id || res?.paymentIntentId || null,
       paymentMethodToken: stripeRef.stripePaymentMethodId,
     };
   } catch (err) {

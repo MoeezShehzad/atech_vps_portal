@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Clock, CreditCard, ShieldAlert } from 'lucide-react';
 import { apiCall } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import StripePaymentModal from './StripePaymentModal';
 
 interface LifecycleBannerData {
   viewId: number | null;
@@ -49,20 +51,24 @@ function formatRemaining(iso?: string | null): string {
 }
 
 export default function BillingOverdueBanner({ onOpenBilling }: BillingOverdueBannerProps) {
+  const { user } = useAuth();
   const [banner, setBanner] = useState<LifecycleBannerData | null>(null);
+  const [showStripeModal, setShowStripeModal] = useState(false);
 
-  useEffect(() => {
-    let active = true;
+  const loadBanner = () => {
     apiCall('/billing/lifecycle/banner')
       .then((res) => {
-        if (active && res?.showBanner && res?.banner) {
+        if (res?.showBanner && res?.banner) {
           setBanner(res.banner);
+        } else {
+          setBanner(null);
         }
       })
       .catch(() => {});
-    return () => {
-      active = false;
-    };
+  };
+
+  useEffect(() => {
+    loadBanner();
   }, []);
 
   if (!banner) return null;
@@ -79,7 +85,7 @@ export default function BillingOverdueBanner({ onOpenBilling }: BillingOverdueBa
         subscriptionId: banner.subscriptionId,
       }),
     }).catch(() => {});
-    onOpenBilling();
+    setShowStripeModal(true);
   };
 
   return (
@@ -169,6 +175,25 @@ export default function BillingOverdueBanner({ onOpenBilling }: BillingOverdueBa
             : `Pay $${Number(banner.outstandingBalance).toFixed(2)} Now`}
         </span>
       </button>
+
+      <StripePaymentModal
+        open={showStripeModal}
+        onClose={() => setShowStripeModal(false)}
+        onSuccess={() => {
+          setShowStripeModal(false);
+          setBanner(null);
+          onOpenBilling();
+          window.location.reload();
+        }}
+        subscriptionId={banner.subscriptionId}
+        source="lifecycle"
+        planName={`${banner.planName}${banner.vmName ? ` (${banner.vmName})` : ''}`}
+        amountUsd={Number(banner.outstandingBalance || 0)}
+        customerEmail={user?.email}
+        customerName={user?.fullName}
+        title="Settle Overdue Balance & Restore VPS"
+        subtitle={`${banner.planName} · Real Stripe Card Charge`}
+      />
     </div>
   );
 }
