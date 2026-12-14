@@ -187,11 +187,13 @@ export function buildItemizedInvoicePdfBuffer({
   const delFmt = deletionDate ? formatBillingTimestamps(deletionDate) : null;
   const logo = loadAtcLogoForPdf();
 
-  // Soft, refined corporate palette (never overly dark)
+  // Original sleek dark-navy corporate header & total bar palette
   const C = {
-    headerBg: [0.94, 0.96, 0.99],     // Soft cool slate-blue #f0f5fc
+    headerBg: [0.06, 0.12, 0.25],     // Original dark navy header #0f1f40
+    headerSub: [0.78, 0.85, 0.95],    // Crisp light slate text on navy
+    headerAccent: [0.58, 0.77, 0.99], // Sky blue invoice # on navy
     accentBlue: [0.15, 0.39, 0.92],   // ATC Brand Blue #2563eb
-    totalBar: [0.18, 0.32, 0.56],     // Refined medium navy-blue #2e528f (lighter, crisp)
+    totalBar: [0.06, 0.12, 0.25],     // Original dark navy total bar #0f1f40
     darkSlate: [0.12, 0.16, 0.23],    // Primary readable text #1e293b
     mutedSlate: [0.39, 0.45, 0.55],   // Secondary text #64748b
     cardBg: [0.97, 0.98, 0.99],       // Subtle card background #f8fafc
@@ -225,32 +227,31 @@ export function buildItemizedInvoicePdfBuffer({
   };
 
   // --------------------------------------------------------------------------
-  // 1. TOP HEADER (Light cool-slate background + ATC Blue top bar + real Logo)
+  // 1. TOP HEADER (Original dark navy banner + crisp white tile for ATC Logo)
   // --------------------------------------------------------------------------
   fillRect(0, 694, 612, 98, C.headerBg);
-  fillRect(0, 786, 612, 6, C.accentBlue);
-  hline(0, 612, 694, C.border, 1.0);
 
   let brandTextX = 40;
   if (logo) {
-    const logoH = 42;
-    const logoW = Math.min(78, (logo.width / logo.height) * logoH);
-    // Draw embedded ATC_Logo.png XObject (/Im1)
+    const logoH = 40;
+    const logoW = Math.min(74, (logo.width / logo.height) * logoH);
+    // Crisp white backing tile so the dark-blue ATC Logo pops cleanly on navy
+    fillRect(36, 718, logoW + 8, logoH + 8, [1, 1, 1]);
     ops.push(`q ${logoW.toFixed(1)} 0 0 ${logoH.toFixed(1)} 40 722 cm /Im1 Do Q`);
-    brandTextX = 40 + logoW + 12;
+    brandTextX = 36 + logoW + 18;
   }
 
-  text(brandTextX, 750, 'Analytical Technical Consulting', 13.5, true, C.accentBlue);
-  text(brandTextX, 735, 'ATC Cloud Infrastructure & Enterprise VPS', 8.5, false, C.mutedSlate);
-  text(brandTextX, 722, 'Illinois, United States  |  billing@atechconsult.com', 8, false, C.mutedSlate);
+  text(brandTextX, 750, 'Analytical Technical Consulting', 13.5, true, [1, 1, 1]);
+  text(brandTextX, 735, 'ATC Cloud Infrastructure & Enterprise VPS', 8.5, false, C.headerSub);
+  text(brandTextX, 722, 'Illinois, United States  |  billing@atechconsult.com', 8, false, C.headerSub);
 
   // Right-aligned Invoice Number & Status Badge (strictly inside x = 572 — zero overlap!)
   const upperStatus = String(status || 'UNPAID').toUpperCase();
   const displayInvNo = String(invoiceNumber || '').length > 26
     ? `#${String(invoiceNumber).slice(0, 26)}`
     : `#${invoiceNumber}`;
-  textRight(572, 754, 'INVOICE', 16, true, C.darkSlate);
-  textRight(572, 738, displayInvNo, 9, true, C.accentBlue);
+  textRight(572, 754, 'INVOICE', 16, true, [1, 1, 1]);
+  textRight(572, 738, displayInvNo, 9, true, C.headerAccent);
 
   const badgeLabel =
     upperStatus === 'PAID'
