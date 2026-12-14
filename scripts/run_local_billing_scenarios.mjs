@@ -14,6 +14,7 @@ import prisma from '../lib/prisma.js';
 import { ensureBillingLifecycleSchema, updateBillingPolicy } from '../services/billingPolicyService.js';
 import {
   createLifecycleSubscription,
+  resolveOriginalSubscribedPackage,
   executeLifecycleJob,
   cancelLifecycleSubscription,
   settleLifecycleBalance,
@@ -32,7 +33,13 @@ async function main() {
   if (!user) {
     throw new Error(`Local test user ${TARGET_EMAIL} not found in Users table.`);
   }
+  const originalPkg = await resolveOriginalSubscribedPackage(user.userId);
+  const pkgName = originalPkg?.planName || 'VPS Basic';
+  const pkgSpecs = originalPkg?.planSpecs || '2 vCPU | 4 GB RAM | 120 GB SSD';
+  const pkgPrice = originalPkg?.catalogPrice || originalPkg?.packagePrice || 6.99;
+
   console.log(`\n=== Running 4 Live Local Billing Scenarios for ${user.email} (userId=${user.userId}) ===`);
+  console.log(`Original Subscribed Package: ${pkgName} (${pkgSpecs}) @ $${pkgPrice.toFixed(2)}/30d`);
   console.log(`Real SMTP emails: ${SEND_REAL_EMAILS ? 'ENABLED -> ' + user.email : 'SKIPPED'}\n`);
 
   const skipSmtp = !SEND_REAL_EMAILS;
@@ -57,9 +64,10 @@ async function main() {
     customerId: user.userId,
     vpsId: 99001,
     vmName: 'test-pathA-overdue-vps',
-    planId: 1,
-    planName: 'VPS Basic',
-    packagePrice: 6.99,
+    planId: originalPkg?.planId || 1,
+    planName: pkgName,
+    planSpecs: pkgSpecs,
+    packagePrice: pkgPrice,
     autoRenew: true,
     cycleStartedAt: baseStart,
     isTestScenario: true,
@@ -105,9 +113,10 @@ async function main() {
     customerId: user.userId,
     vpsId: 99002,
     vmName: 'test-grace-paid-vps',
-    planId: 1,
-    planName: 'VPS Basic',
-    packagePrice: 6.99,
+    planId: originalPkg?.planId || 1,
+    planName: pkgName,
+    planSpecs: pkgSpecs,
+    packagePrice: pkgPrice,
     autoRenew: true,
     cycleStartedAt: baseStart,
     isTestScenario: true,
@@ -127,9 +136,10 @@ async function main() {
     customerId: user.userId,
     vpsId: 99003,
     vmName: 'test-pathB-unsubscribed-vps',
-    planId: 1,
-    planName: 'VPS Basic',
-    packagePrice: 6.99,
+    planId: originalPkg?.planId || 1,
+    planName: pkgName,
+    planSpecs: pkgSpecs,
+    packagePrice: pkgPrice,
     autoRenew: false,
     cycleStartedAt: baseStart,
     isTestScenario: true,
@@ -155,9 +165,10 @@ async function main() {
     customerId: user.userId,
     vpsId: 99004,
     vmName: 'test-cancel-overdue-vps',
-    planId: 1,
-    planName: 'VPS Basic',
-    packagePrice: 6.99,
+    planId: originalPkg?.planId || 1,
+    planName: pkgName,
+    planSpecs: pkgSpecs,
+    packagePrice: pkgPrice,
     autoRenew: true,
     cycleStartedAt: baseStart,
     isTestScenario: true,

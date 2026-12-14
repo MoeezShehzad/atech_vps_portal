@@ -115,15 +115,44 @@ export async function scheduleInitialCycleJobs(sub, policy) {
 }
 
 /**
+ * Resolves the customer's ACTUAL original subscribed package from [Subscriptions] + [Plans]
+ * so invoices and emails always show the customer's real subscribed plan, specs, and price.
+ */
+export async function resolveOriginalSubscribedPackage(customerId) {
+  const existingSub = await prisma.subscription.findFirst({
+    where: { userId: Number(customerId) },
+    include: { plan: true, virtualMachines: true },
+    orderBy: { subscriptionId: 'desc' },
+  });
+  if (existingSub?.plan) {
+    const p = existingSub.plan;
+    const specs = `${p.cpuCores} vCPU | ${p.ramGb} GB RAM | ${p.storageGb} GB ${p.storageType || 'SSD'}`;
+    const vm = existingSub.virtualMachines?.[0];
+    return {
+      planId: p.planId,
+      planName: p.name,
+      planSpecs: specs,
+      packagePrice: roundHalfUp2(Number(existingSub.monthlyPrice || p.monthlyPrice || 6.99)),
+      catalogPrice: roundHalfUp2(Number(p.monthlyPrice || existingSub.monthlyPrice || 6.99)),
+      vmName: vm?.vmName || null,
+      vpsId: vm?.vmId || null,
+    };
+  }
+  return null;
+}
+
+/**
  * Creates a new lifecycle-tracked subscription (used by onboarding or local test harness).
+ * Automatically resolves original subscribed plan & specs from DB when not explicitly provided.
  */
 export async function createLifecycleSubscription({
   customerId,
   vpsId,
   vmName,
-  planId = 1,
-  planName = 'VPS Basic',
-  packagePrice = 6.99,
+  planId,
+  planName,
+  planSpecs,
+  packagePrice,
   autoRenew = true,
   cycleStartedAt = new Date(),
   isTestScenario = false,
@@ -131,21 +160,28 @@ export async function createLifecycleSubscription({
 }) {
   await ensureBillingLifecycleSchema();
   const policy = await getBillingPolicy();
+  const originalPkg = await resolveOriginalSubscribedPackage(customerId);
+  const resolvedPlanId = planId ?? originalPkg?.planId ?? 1;
+  const resolvedPlanName = planName ?? originalPkg?.planName ?? 'VPS Basic';
+  const resolvedPlanSpecs = planSpecs ?? originalPkg?.planSpecs ?? '2 vCPU | 4 GB RAM | 120 GB SSD';
+  const resolvedPrice = packagePrice ?? originalPkg?.packagePrice ?? 6.99;
+
   const start = cycleStartedAt instanceof Date ? cycleStartedAt : new Date(cycleStartedAt);
   const renewalAt = addExactUtcDays(start, policy.billing_cycle_days);
 
   const inserted = await prisma.$queryRawUnsafe(
     `INSERT INTO [dbo].[Billing_Subscriptions]
-       (customer_id, vps_id, vm_name, plan_id, plan_name, package_price, auto_renew, status,
+       (customer_id, vps_id, vm_name, plan_id, plan_name, plan_specs, package_price, auto_renew, status,
         cycle_started_at, renewal_at, outstanding_balance, is_test_scenario, scenario_tag)
      OUTPUT INSERTED.subscription_id
-     VALUES (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, CAST(@P9 AS DATETIME2(3)), CAST(@P10 AS DATETIME2(3)), 0.00, @P11, @P12)`,
+     VALUES (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, CAST(@P10 AS DATETIME2(3)), CAST(@P11 AS DATETIME2(3)), 0.00, @P12, @P13)`,
     Number(customerId),
     Number(vpsId),
-    vmName || `vps-${vpsId}`,
-    Number(planId),
-    String(planName),
-    roundHalfUp2(packagePrice),
+    vmName || originalPkg?.vmName || `vps-${vpsId}`,
+    Number(resolvedPlanId),
+    String(resolvedPlanName),
+    String(resolvedPlanSpecs).slice(0, 255),
+    roundHalfUp2(resolvedPrice),
     autoRenew ? 1 : 0,
     autoRenew ? 'ACTIVE' : 'CANCELLED',
     start.toISOString(),
@@ -202,6 +238,7 @@ async function createOrGetInvoiceWithPdf({
       customerName: sub.customer_name,
       customerEmail: sub.customer_email,
       planName: sub.plan_name,
+      planSpecs: sub.plan_specs || '',
       vpsId: sub.vps_id,
       vmName: sub.vm_name,
       checkpointLabel: checkpoint,
@@ -215,7 +252,8 @@ async function createOrGetInvoiceWithPdf({
     return { invoice: inv, pdf, alreadyExisted: true };
   }
 
-  const invoiceNumber = `ATC-${new Date().getUTCFullYear()}-${String(sub.subscription_id).padStart(4, '0')}-${checkpoint}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const shortCp = String(checkpoint).replace('DAY_', 'D');
+  const invoiceNumber = `ATC-${new Date().getUTCFullYear()}-${String(sub.subscription_id).padStart(4, '0')}-${shortCp}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
   const lines = [];
   if (Number(previousBalance) > 0) {
@@ -623,6 +661,7 @@ export async function executeLifecycleJob({
       customerName: sub.customer_name,
       customerEmail: sub.customer_email,
       planName: sub.plan_name,
+      planSpecs: sub.plan_specs || '',
       vpsId: sub.vps_id,
       vmName: sub.vm_name,
       checkpointLabel: 'DAY_30_RETRY',
@@ -1171,6 +1210,7 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
       customerName: sub.customer_name,
       customerEmail: sub.customer_email,
       planName: sub.plan_name,
+      planSpecs: sub.plan_specs || '',
       vpsId: sub.vps_id,
       vmName: sub.vm_name,
       checkpointLabel: 'RENEWAL_PAID',

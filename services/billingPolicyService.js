@@ -57,6 +57,7 @@ export async function ensureBillingLifecycleSchema() {
        vm_name               NVARCHAR(128) NULL,
        plan_id               INT           NOT NULL,
        plan_name             NVARCHAR(128) NOT NULL,
+       plan_specs            NVARCHAR(255) NULL,
        package_price         DECIMAL(12,2) NOT NULL,
        auto_renew            BIT           NOT NULL DEFAULT 1,
        status                NVARCHAR(32)  NOT NULL DEFAULT 'ACTIVE',
@@ -77,6 +78,9 @@ export async function ensureBillingLifecycleSchema() {
 
     `IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_BillingSub_Due' AND object_id = OBJECT_ID('dbo.Billing_Subscriptions'))
      CREATE INDEX IX_BillingSub_Due ON [dbo].[Billing_Subscriptions](status, auto_renew, renewal_at, deletion_scheduled_at);`,
+
+    `IF COL_LENGTH('dbo.Billing_Subscriptions', 'plan_specs') IS NULL
+       ALTER TABLE [dbo].[Billing_Subscriptions] ADD plan_specs NVARCHAR(255) NULL;`,
 
     `IF OBJECT_ID('dbo.Billing_Invoices', 'U') IS NULL
      CREATE TABLE [dbo].[Billing_Invoices] (

@@ -95,7 +95,7 @@ router.get('/invoices/:invoiceId/pdf', async (req, res) => {
     const invoiceId = Number(req.params.invoiceId);
 
     const rows = await prisma.$queryRawUnsafe(
-      `SELECT i.*, u.full_name, u.email, s.plan_name, s.vps_id, s.vm_name
+      `SELECT i.*, u.full_name, u.email, s.plan_name, s.plan_specs, s.vps_id, s.vm_name
        FROM [dbo].[Billing_Invoices] i
        JOIN [dbo].[Users] u ON u.user_id = i.customer_id
        JOIN [dbo].[Billing_Subscriptions] s ON s.subscription_id = i.subscription_id
@@ -127,6 +127,7 @@ router.get('/invoices/:invoiceId/pdf', async (req, res) => {
       customerName: inv.full_name,
       customerEmail: inv.email,
       planName: inv.plan_name,
+      planSpecs: inv.plan_specs || '',
       vpsId: inv.vps_id,
       vmName: inv.vm_name,
       checkpointLabel: inv.cycle_checkpoint,

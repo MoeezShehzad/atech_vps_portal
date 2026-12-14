@@ -22,12 +22,14 @@ function renderLayout({ badgeText, badgeColor = '#2563eb', title, greeting, body
       <td align="center">
         <table width="620" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;">
           <tr>
-            <td style="background:#0f172a;padding:22px 28px;">
+            <td style="background:#eef3f9;border-top:4px solid #2563eb;border-bottom:1px solid #dbe4f0;padding:20px 28px;">
               <table width="100%">
                 <tr>
-                  <td><img src="${ATC_LOGO_URL}" alt="ATC Cloud" height="36" style="display:block;" /></td>
+                  <td>
+                    <img src="${ATC_LOGO_URL}" alt="ATC Cloud" height="38" style="display:block;" />
+                  </td>
                   <td align="right">
-                    <span style="display:inline-block;background:${badgeColor};color:#ffffff;font-size:11px;font-weight:700;padding:5px 10px;border-radius:999px;letter-spacing:0.5px;">
+                    <span style="display:inline-block;background:${badgeColor};color:#ffffff;font-size:11px;font-weight:700;padding:5px 11px;border-radius:999px;letter-spacing:0.4px;">
                       ${badgeText}
                     </span>
                   </td>
@@ -78,7 +80,7 @@ function renderLedgerBox({ previousBalance = 0, newCharge = 0, subtotal = 0, pen
       ${Number(newCharge) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#64748b;">Renewal Cycle Charge (30 Days)</td><td align="right" style="font-weight:600;">$${Number(newCharge).toFixed(2)}</td></tr>` : ''}
       ${Number(subtotal) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#334155;font-weight:600;">Subtotal</td><td align="right" style="font-weight:600;">$${Number(subtotal).toFixed(2)}</td></tr>` : ''}
       ${Number(penalty) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#b91c1c;">Late Payment Penalty (10%)</td><td align="right" style="color:#b91c1c;font-weight:700;">+$${Number(penalty).toFixed(2)}</td></tr>` : ''}
-      <tr style="background:#0f172a;color:#ffffff;"><td style="font-weight:700;">Total Amount Due (USD)</td><td align="right" style="font-weight:700;font-size:15px;">$${Number(totalDue).toFixed(2)}</td></tr>
+      <tr style="background:#2e528f;color:#ffffff;"><td style="font-weight:700;">Total Amount Due (USD)</td><td align="right" style="font-weight:700;font-size:15px;">$${Number(totalDue).toFixed(2)}</td></tr>
     </table>`;
 }
 
