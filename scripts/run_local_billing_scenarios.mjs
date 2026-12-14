@@ -202,6 +202,7 @@ async function main() {
   });
 
   await prisma.$disconnect();
+  process.exit(0);
 }
 
 main().catch(async (err) => {
