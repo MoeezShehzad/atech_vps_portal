@@ -8,7 +8,7 @@
 import { transporterBilling } from './emailService.js';
 import { formatBillingTimestamps } from '../lib/billingPenaltyEngine.js';
 
-const FROM_BILLING = `"ATC Cloud Billing" <${process.env.SMTP_BILLING_USER || 'billing@atechconsult.com'}>`;
+const FROM_BILLING = `"Analytical Technical Consulting" <${process.env.SMTP_BILLING_USER || 'billing@atechconsult.com'}>`;
 const ATC_LOGO_URL = 'https://www.atechconsult.com/ATC_Logo.png';
 const TERMS_URL = 'https://www.atechconsult.com/Terms&Conditions';
 
@@ -22,14 +22,24 @@ function renderLayout({ badgeText, badgeColor = '#2563eb', title, greeting, body
       <td align="center">
         <table width="620" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;">
           <tr>
-            <td style="background:#eef3f9;border-top:4px solid #2563eb;border-bottom:1px solid #dbe4f0;padding:20px 28px;">
-              <table width="100%">
+            <td style="background:#eef3f9;border-top:4px solid #2563eb;border-bottom:1px solid #dbe4f0;padding:18px 26px;">
+              <table width="100%" cellpadding="0" cellspacing="0">
                 <tr>
-                  <td>
-                    <img src="${ATC_LOGO_URL}" alt="ATC Cloud" height="38" style="display:block;" />
+                  <td style="vertical-align:middle;">
+                    <table cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="vertical-align:middle;padding-right:12px;">
+                          <img src="${ATC_LOGO_URL}" alt="Analytical Technical Consulting" height="38" style="display:block;" />
+                        </td>
+                        <td style="vertical-align:middle;">
+                          <div style="font-size:15px;font-weight:700;color:#0f172a;line-height:1.2;">Analytical Technical Consulting</div>
+                          <div style="font-size:11px;color:#475569;margin-top:2px;">ATC Cloud Infrastructure &amp; Billing</div>
+                        </td>
+                      </tr>
+                    </table>
                   </td>
-                  <td align="right">
-                    <span style="display:inline-block;background:${badgeColor};color:#ffffff;font-size:11px;font-weight:700;padding:5px 11px;border-radius:999px;letter-spacing:0.4px;">
+                  <td align="right" style="vertical-align:middle;">
+                    <span style="display:inline-block;background:${badgeColor};color:#ffffff;font-size:10.5px;font-weight:700;padding:5px 10px;border-radius:999px;letter-spacing:0.4px;white-space:nowrap;">
                       ${badgeText}
                     </span>
                   </td>
