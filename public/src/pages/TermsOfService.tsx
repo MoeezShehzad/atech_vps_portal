@@ -15,6 +15,7 @@ export default function TermsOfService() {
   const [loadingVer, setLoadingVer] = useState(false);
 
   useEffect(() => {
+    document.title = 'Terms and Conditions | Analytical Technical Consulting (ATC)';
     fetch('/api/policies/terms-of-service')
       .then((res) => res.json())
       .then((data) => {
@@ -66,22 +67,24 @@ export default function TermsOfService() {
   const tableOfContents = [
     { id: 'atc-1', title: '1. Agreement and Acceptance' },
     { id: 'atc-2', title: '2. Cloud Services Provided' },
-    { id: 'atc-3', title: '3. Customer Account and Responsibilities' },
-    { id: 'atc-4', title: '4. Acceptable Use Policy' },
-    { id: 'atc-5', title: '5. Service Availability and Maintenance' },
-    { id: 'atc-6', title: '6. Data Ownership and Privacy' },
-    { id: 'atc-7', title: '7. Backup and Data Recovery' },
-    { id: 'atc-8', title: '8. Security Responsibilities' },
-    { id: 'atc-9', title: '9. Subscription Fees and Payment' },
-    { id: 'atc-10', title: '10. Resource Usage and Service Limits' },
-    { id: 'atc-11', title: '11. Suspension and Termination' },
-    { id: 'atc-12', title: '12. Limitation of Liability' },
-    { id: 'atc-13', title: '13. Third-Party Services' },
-    { id: 'atc-14', title: '14. Changes to Services and Terms' },
-    { id: 'atc-15', title: '15. Force Majeure' },
-    { id: 'atc-16', title: '16. Governing Law and Jurisdiction' },
-    { id: 'atc-17', title: '17. Contact and Support' },
-    { id: 'atc-18', title: '18. Final Agreement' },
+    { id: 'atc-3', title: '3. Account Credentials, Password Security, and Confidentiality' },
+    { id: 'atc-4', title: '4. Suspension or Termination of Services Due to Suspicious Activities or Legal Enforcement' },
+    { id: 'atc-5', title: '5. Scheduled Maintenance, Emergency Maintenance, Service Availability, and Limitation of Liability' },
+    { id: 'atc-6', title: '6. Disaster Recovery (DR), Data Backup, Restoration, and Point-in-Time Recovery (PITR)' },
+    { id: 'atc-7', title: '7. Cloud/VPN Services – Customer Insurance Requirements, Risk Allocation, and Limitation of Liability' },
+    { id: 'atc-8', title: '8. Data Ownership and Privacy' },
+    { id: 'atc-9', title: '9. Security Responsibilities' },
+    { id: 'atc-10', title: '10. Subscription Fees and Payment' },
+    { id: 'atc-11', title: '11. Resource Usage and Service Limits' },
+    { id: 'atc-12', title: '12. Suspension and Termination' },
+    { id: 'atc-13', title: '13. Limitation of Liability' },
+    { id: 'atc-14', title: '14. Third-Party Services' },
+    { id: 'atc-15', title: '15. Changes to Services and Terms' },
+    { id: 'atc-16', title: '16. Force Majeure' },
+    { id: 'atc-17', title: '17. Governing Law and Jurisdiction' },
+    { id: 'atc-18', title: '18. Contact and Support' },
+    { id: 'atc-19', title: '19. Storage Volume Detachment, Force-Delete & Customer Action Liability Waiver' },
+    { id: 'atc-20', title: '20. Final Agreement' },
   ];
 
   const scrollTo = (id: string) => {
@@ -95,43 +98,46 @@ export default function TermsOfService() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 font-sans py-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-7xl mx-auto">
-        
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 font-sans">
+      <section className="relative overflow-hidden bg-[linear-gradient(160deg,#0a1633_0%,#0d2150_55%,#0b1a3d_100%)] text-white">
+        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,rgba(148,163,184,0.08)_1px,transparent_1px),linear-gradient(to_bottom,rgba(148,163,184,0.08)_1px,transparent_1px)] bg-[size:48px_48px] [mask-image:radial-gradient(ellipse_80%_70%_at_50%_0%,#000_55%,transparent_100%)]" />
+        <div className="pointer-events-none absolute -top-40 left-1/2 h-[500px] w-[900px] -translate-x-1/2 rounded-full bg-[#3f88ca]/30 blur-[120px]" />
+        <div className="pointer-events-none absolute top-1/2 -right-40 h-[420px] w-[420px] rounded-full bg-[#f6d407]/10 blur-[110px]" />
+        <div className="relative z-10 mx-auto max-w-7xl px-4 pt-[55px] pb-[89px] sm:px-6 sm:pt-[89px] lg:px-8">
         {/* ENTERPRISE HERO */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 sm:p-12 shadow-sm mb-10">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6 mb-6">
+        <div className="max-w-5xl">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-[34px] mb-[34px]">
             <div className="flex items-center gap-4">
-              <div className="w-14 h-14 rounded-2xl bg-blue-600/10 text-blue-600 dark:text-blue-400 flex items-center justify-center flex-shrink-0">
+              <div className="w-14 h-14 rounded-2xl bg-white/10 text-[#f6d407] ring-1 ring-white/15 flex items-center justify-center flex-shrink-0">
                 <Layers className="w-7 h-7" />
               </div>
               <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                <span className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-blue-300">
                   Analytical Technical Consulting (ATC) • Cloud Infrastructure Services
                 </span>
-                <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white font-poppins">
+                <h1 className="mt-2 text-3xl sm:text-5xl font-semibold leading-[1.1] tracking-tight text-white">
                   {dbPolicy?.title || 'Cloud Services – Terms and Conditions'}
                 </h1>
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-white/5 text-slate-200 border border-white/15">
                 Version: {currentDisplayVersion}
               </span>
-              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800">
+              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-[#f6d407] text-[#0b1a3d] border border-[#f6d407]">
                 Effective: {currentDisplayDate}
               </span>
             </div>
           </div>
 
-          <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-5 mb-6 text-xs sm:text-sm text-amber-950 dark:text-amber-200 leading-relaxed">
+          <div className="bg-[#f6d407]/10 border border-[#f6d407]/40 rounded-2xl p-5 mb-[34px] text-xs sm:text-sm text-amber-100 leading-relaxed">
             <strong className="font-bold uppercase tracking-wide block mb-1">Mandatory Dispute Resolution Notice:</strong>
             THIS AGREEMENT CONTAINS A <strong>MANDATORY BINDING INDIVIDUAL ARBITRATION CLAUSE</strong> (SECTION 14) AND A 
             <strong> WAIVER OF CLASS ACTION LAWSUITS AND JURY TRIALS</strong>. IT DICTATES HOW ANY DISPUTES BETWEEN YOU AND ANALYTICAL TECHNICAL 
             CONSULTING (ATC) ARE RESOLVED. BY ACCEDING TO THIS AGREEMENT, YOU SURRENDER ANY RIGHT TO PARTICIPATE IN A CLASS ACTION OR REPRESENTATIVE ACTION IN COURT.
           </div>
 
-          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
+          <p className="max-w-4xl text-sm sm:text-base text-blue-100/75 leading-relaxed">
             This Cloud Platform Master Services Agreement (&quot;Agreement&quot;) is made and entered into by and between 
             <strong> Analytical Technical Consulting (ATC)</strong> (&quot;Company&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;), an Illinois entity operating cloud infrastructure facilities 
             in <strong>Illinois, United States</strong>, and the entity or individual agreeing to these terms 
@@ -139,6 +145,11 @@ export default function TermsOfService() {
             enterprise SSD block storage volumes, networks, IP allocations, software images, and technical infrastructure.
           </p>
         </div>
+        </div>
+      </section>
+
+      <div className="relative z-10 mx-auto -mt-[55px] max-w-7xl px-4 pb-[55px] sm:px-6 sm:pb-[89px] lg:px-8">
+        
 
         {/* POLICY CONTENT RENDERING (DYNAMIC FROM DB OR STATIC FALLBACK) */}
         {dbPolicy?.content ? (
@@ -350,6 +361,14 @@ export default function TermsOfService() {
                 REGARDLESS OF THE CAUSE, INCLUDING HARDWARE MALFUNCTION, POWER FAILURE, HOST REBOOT, OPERATING SYSTEM FAULT, RANSOMWARE, SECURITY BREACH, 
                 ADMINISTRATIVE ERROR, OR TERMINATION FOR DEFAULT.
               </p>
+              <div className="bg-white dark:bg-slate-900 p-4 rounded-xl border border-amber-300 dark:border-amber-800/70 text-xs sm:text-sm text-amber-950 dark:text-amber-200 space-y-1.5">
+                <strong className="block font-bold text-amber-900 dark:text-amber-300">
+                  Storage Volume Detachment, Force-Delete &amp; Customer Action Liability Waiver:
+                </strong>
+                <p className="leading-relaxed">
+                  Customer expressly acknowledges and agrees that any detachment, force-detachment (while processes or file handles remain active), unmounting, partitioning, re-formatting, mount-path overwriting, or permanent deletion of primary OS disks or secondary attachable cloud block storage volumes initiated by Customer or Customer&apos;s users is performed strictly at Customer&apos;s sole risk. <strong>ATC shall not be responsible or liable under any circumstances for any filesystem corruption, unmerged snapshot data loss, or deletion of data caused by Customer action or Customer mistake.</strong>
+                </p>
+              </div>
             </section>
 
             <section id="atc-8" className="space-y-4">

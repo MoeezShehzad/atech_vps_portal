@@ -54,6 +54,8 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
 import { calculatePlanCustomPrice } from '../services/pricingApi';
 import Sidebar from '../components/Sidebar';
+import BillingOverdueBanner from '../components/BillingOverdueBanner';
+import StripePaymentModal from '../components/StripePaymentModal';
 import AccountSettings from '../components/AccountSettings';
 import NotificationBell from '../components/NotificationBell';
 import ThemeToggle from '../components/ThemeToggle';
@@ -273,25 +275,19 @@ export default function Dashboard() {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'stopped' | 'paused' | 'suspended'>('all');
   const [reactivatingVmId, setReactivatingVmId] = useState<number | null>(null);
+  const [stripeReactivateVm, setStripeReactivateVm] = useState<{ vmId: number; name: string; planName: string; amountUsd: number } | null>(null);
 
   const handleReactivateVM = async (vmId: number, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    try {
-      setReactivatingVmId(vmId);
-      const res = await apiCall(`/vms/${vmId}/reactivate`, {
-        method: 'POST',
-      });
-      toast.success(res.message || 'Instance reactivated successfully.');
-      await fetchVMs();
-      if (selectedInstance && selectedInstance.vmId === vmId) {
-        setSelectedInstance((prev) => prev ? { ...prev, status: 'stopped', isSuspended: false } : null);
-      }
-    } catch (err: any) {
-      console.error('Reactivation error:', err);
-      toast.error(err.message || 'Failed to reactivate instance. Please check your billing method.');
-    } finally {
-      setReactivatingVmId(null);
-    }
+    const target =
+      instances.find((i) => i.vmId === vmId) ||
+      (selectedInstance && selectedInstance.vmId === vmId ? selectedInstance : null);
+    setStripeReactivateVm({
+      vmId,
+      name: target?.name || `VPS #${vmId}`,
+      planName: (target as any)?.planName || (target as any)?.plan || 'Cloud VPS',
+      amountUsd: Number(target?.monthlyPrice || 0),
+    });
   };
 
   // Modals state
@@ -333,6 +329,7 @@ export default function Dashboard() {
   const [customCpu, setCustomCpu] = useState<number>(2);
   const [customRam, setCustomRam] = useState<number>(4);
   const [customStorage, setCustomStorage] = useState<number>(50);
+  const [secondaryStorageGb, setSecondaryStorageGb] = useState<number>(0);
   const [deployUsername, setDeployUsername] = useState('ubuntu');
   const [deployPassword, setDeployPassword] = useState('root');
   const [showPassword, setShowPassword] = useState(false);
@@ -373,29 +370,27 @@ export default function Dashboard() {
         `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes`
       );
     } else {
-      setConsoleVm(inst);
-    }
-  };
+      const width = Math.min(980, window.screen.availWidth - 80);
+      const height = Math.min(640, window.screen.availHeight - 80);
+      const left = Math.max(20, Math.round((window.screen.availWidth - width) / 2));
+      const top = Math.max(20, Math.round((window.screen.availHeight - height) / 2));
+      const qs = new URLSearchParams({
+        name: inst.name || 'Web Terminal',
+        ip: inst.ip || '',
+      }).toString();
 
-  const getDefaultAdminUserForOs = (imgName?: string, osFam?: string): string => {
-    const combined = `${imgName || ''} ${osFam || ''}`.toLowerCase();
-    if (combined.includes('windows')) {
-      if (combined.includes('server') || combined.includes('2022') || combined.includes('2025')) return 'Administrator';
-      return 'user';
+      const popup = window.open(
+        `/console/${inst.secureSlug || inst.vmId}?${qs}`,
+        `ATC_Console_${inst.vmId}`,
+        `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=no,status=no,resizable=yes`
+      );
+      // Graceful fallback to inline modal if browser popup blocker blocks window.open
+      if (!popup || popup.closed) {
+        setConsoleVm(inst);
+      } else {
+        popup.focus();
+      }
     }
-    if (combined.includes('alma') || combined.includes('centos') || combined.includes('rhel') || combined.includes('rocky')) return 'admin';
-    if (combined.includes('debian')) return 'user';
-    return 'ubuntu';
-  };
-
-  const getDefaultPasswordForOs = (imgName?: string, osFam?: string): string => {
-    const combined = `${imgName || ''} ${osFam || ''}`.toLowerCase();
-    if (combined.includes('windows')) {
-      if (combined.includes('2025')) return 'Admin@123';
-      if (combined.includes('2022')) return 'admin@123';
-      return 'Admin@123';
-    }
-    return 'root';
   };
 
   const handleImageChange = (newImageId: number) => {
@@ -403,13 +398,15 @@ export default function Dashboard() {
     const targetImg = catalogImages.find((img) => img.imageId === newImageId);
     const targetIsWindows = targetImg ? (targetImg.osFamily?.toLowerCase() === 'windows' || targetImg.name?.toLowerCase().includes('windows')) : false;
 
-    const autoUser = getDefaultAdminUserForOs(targetImg?.name, targetImg?.osFamily);
-    const autoPass = getDefaultPasswordForOs(targetImg?.name, targetImg?.osFamily);
-    setDeployUsername(autoUser);
-    setDeployPassword(autoPass);
-
     if (targetIsWindows) {
+      setDeployUsername('user');
+      setDeployPassword('');
       setAuthMethod('password');
+    } else {
+      if (deployUsername === 'user' || deployUsername === 'Administrator') {
+        setDeployUsername('ubuntu');
+        setDeployPassword('root');
+      }
     }
   };
 
@@ -454,6 +451,37 @@ export default function Dashboard() {
       fetchVMs().finally(() => setIsLoading(false));
     }, 50);
   };
+
+  // Sync sidebar company logo immediately when updated/removed in Account Settings or Team Management
+  useEffect(() => {
+    if (user?.companyLogoUrl !== undefined) {
+      setCurrentOrgLogo(user.companyLogoUrl);
+    }
+  }, [user?.companyLogoUrl]);
+
+  // Auto-select company workspace on fresh login (when localStorage has no workspace set yet)
+  useEffect(() => {
+    if (!user) return;
+    let isMounted = true;
+    const isCompanyUser = user.accountType === 'company' || Boolean(user.companyName);
+    let savedWorkspace: string | null = null;
+    try {
+      savedWorkspace = localStorage.getItem('atech_active_workspace_org_id');
+    } catch {}
+
+    if (currentWorkspace === 'personal' || !savedWorkspace) {
+      apiCall('/company/my-organizations')
+        .then((res) => {
+          if (!isMounted || !res?.success || !Array.isArray(res.organizations) || res.organizations.length === 0) return;
+          const firstOrg = res.organizations[0];
+          if (isCompanyUser || !savedWorkspace) {
+            handleWorkspaceSwitch(String(firstOrg.orgId), firstOrg.name, firstOrg.role, firstOrg.logoUrl ?? null);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => { isMounted = false; };
+  }, [user?.userId]);
 
   // 1. Fetch user VMs, subscriptions and saved payment method from API
   const fetchVMs = useCallback(async () => {
@@ -652,7 +680,7 @@ export default function Dashboard() {
     if (plan) {
       setCustomCpu(plan.cpuCores);
       setCustomRam(plan.ramGb);
-      setCustomStorage(plan.storageGb);
+      setCustomStorage(100);
     }
   };
 
@@ -667,7 +695,7 @@ export default function Dashboard() {
     setSelectedPlanId(plan.planId);
     setCustomCpu(plan.cpuCores);
     setCustomRam(plan.ramGb);
-    setCustomStorage(plan.storageGb);
+    setCustomStorage(100);
     setNewHostname(`vps-${plan.name.toLowerCase().replace(/\s+/g, '-')}-${Math.floor(Math.random() * 899 + 100)}`);
     setIsDeployOpen(true);
   };
@@ -731,8 +759,9 @@ export default function Dashboard() {
         customCpu,
         customRam,
         customStorage,
-        username: deployUsername.trim() || getDefaultAdminUserForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily),
-        password: deployPassword.trim() || getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily),
+        secondaryStorageGb: secondaryStorageGb > 0 ? secondaryStorageGb : undefined,
+        username: isSelectedWindows ? 'user' : (deployUsername.trim() || 'ubuntu'),
+        password: isSelectedWindows ? '' : (deployPassword.trim() || 'root'),
         authMethod: isSelectedWindows ? 'password' : authMethod,
         appId: deployTab === 'apps' && selectedAppId && !isSelectedWindows ? selectedAppId : undefined,
         enableBackups: deployBackupsEnabled,
@@ -761,6 +790,7 @@ export default function Dashboard() {
       setDeployPassword('');
       setCustomSSHPublicKey('');
       setDeployBackupsEnabled(false);
+      setSecondaryStorageGb(0);
       await fetchVMs();
     } catch (err: any) {
       toast.error(err.message || 'Check cluster capacity', 'Deployment Failed');
@@ -1343,7 +1373,7 @@ export default function Dashboard() {
       setSelectedPlanId(targetPlan.planId);
       setCustomCpu(targetPlan.cpuCores);
       setCustomRam(targetPlan.ramGb);
-      setCustomStorage(targetPlan.storageGb);
+      setCustomStorage(100);
     }
     const randId = Math.floor(1000 + Math.random() * 9000);
     setNewHostname(`srv-vps-${randId}`);
@@ -1415,6 +1445,9 @@ export default function Dashboard() {
             </button>
           </div>
         )}
+
+        {/* PERSISTENT OVERDUE / DAY-90 DELETION COUNTDOWN BANNER (WITH DB VIEW AUDIT) */}
+        <BillingOverdueBanner onOpenBilling={() => setActiveTab('billing')} />
 
         {/* RENDER TEAM MANAGEMENT (COMPANY ACCOUNTS) */}
         {activeTab === 'team' && (
@@ -3008,12 +3041,6 @@ export default function Dashboard() {
                       </option>
                     ))}
                   </select>
-                  {catalogImages.find((img) => img.imageId === selectedImageId)?.name?.toLowerCase().includes('datacenter') && (
-                    <div className="mt-2 p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
-                      <span className="font-bold shrink-0">Note:</span>
-                      <span>For optimum / best performance on Windows Server Datacenter, we recommend using at least <strong>4 vCPU</strong> and <strong>8 GB RAM</strong>.</span>
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -3023,7 +3050,7 @@ export default function Dashboard() {
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="font-semibold text-slate-800 dark:text-slate-200">
-                      Using Active Plan Slot: <strong className="text-emerald-700 dark:text-emerald-400">{activeSlot.planName}</strong> ({activeSlot.specs?.cpuCores} vCPU, {activeSlot.specs?.ramGb}GB RAM, {activeSlot.specs?.storageGb}GB SSD)
+                      Using Active Plan Slot: <strong className="text-emerald-700 dark:text-emerald-400">{activeSlot.planName}</strong> ({activeSlot.specs?.cpuCores} vCPU, {activeSlot.specs?.ramGb}GB RAM, 100GB OS SSD + {activeSlot.planId === 4 || (activeSlot.specs?.cpuCores || 0) >= 16 ? '1TB' : activeSlot.planId === 3 || (activeSlot.specs?.cpuCores || 0) >= 8 ? '500GB' : activeSlot.planId === 2 || (activeSlot.specs?.cpuCores || 0) >= 4 ? '250GB' : '125GB'} Block Storage)
                     </span>
                   </div>
                   <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">$0.00 / Prepaid</span>
@@ -3164,20 +3191,16 @@ export default function Dashboard() {
                     <div className="grid grid-cols-2 gap-2 text-xs pt-0.5">
                       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-sky-100 dark:border-sky-900/40">
                         <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Default Username</span>
-                        <strong className="text-slate-900 dark:text-white font-mono text-xs">
-                          {getDefaultAdminUserForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}
-                        </strong>
+                        <strong className="text-slate-900 dark:text-white font-mono text-xs">user</strong>
                       </div>
                       <div className="bg-white dark:bg-slate-900 p-2.5 rounded-lg border border-sky-100 dark:border-sky-900/40">
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Default Password</span>
-                        <strong className="text-slate-900 dark:text-white font-mono text-xs">
-                          {getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}
-                        </strong>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 block font-medium">Initial Password</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-mono text-xs font-semibold">None (Direct Auto-Logon)</span>
                       </div>
                     </div>
 
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      Your Windows VM boots with pre-configured desktop access for <strong>{getDefaultAdminUserForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}</strong> (password: <strong className="font-mono">{getDefaultPasswordForOs(catalogImages.find(img => img.imageId === selectedImageId)?.name, catalogImages.find(img => img.imageId === selectedImageId)?.osFamily)}</strong>). You can change credentials inside Windows Settings anytime.
+                      Your Windows VM boots with instant passwordless desktop access as <strong>user</strong>. You can change credentials inside Windows Settings anytime.
                     </p>
                   </div>
                 ) : (
@@ -3747,7 +3770,7 @@ export default function Dashboard() {
                       onClick={() => {
                         const target = selectedInstance;
                         setSelectedInstance(null);
-                        setConsoleVm(target);
+                        handleOpenConsoleOrDesktop(target);
                       }}
                       className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
@@ -4433,6 +4456,30 @@ export default function Dashboard() {
             </form>
           </div>
         </div>
+      )}
+
+      {stripeReactivateVm && (
+        <StripePaymentModal
+          open={Boolean(stripeReactivateVm)}
+          onClose={() => setStripeReactivateVm(null)}
+          onSuccess={async () => {
+            const vmId = stripeReactivateVm.vmId;
+            setStripeReactivateVm(null);
+            toast.success('Payment verified via Stripe! VPS reactivated and all controls unlocked.');
+            await fetchVMs();
+            if (selectedInstance && selectedInstance.vmId === vmId) {
+              setSelectedInstance((prev) => (prev ? { ...prev, status: 'stopped', isSuspended: false } : null));
+            }
+          }}
+          subscriptionId={stripeReactivateVm.vmId}
+          source="vm"
+          planName={`${stripeReactivateVm.planName} (${stripeReactivateVm.name})`}
+          amountUsd={stripeReactivateVm.amountUsd}
+          customerEmail={user?.email}
+          customerName={user?.fullName}
+          title="Reactivate VPS via Stripe"
+          subtitle={`${stripeReactivateVm.name} · Real Stripe Card Charge`}
+        />
       )}
 
     </div>

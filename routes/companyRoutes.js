@@ -1,5 +1,5 @@
 import express from 'express';
-import { authenticateToken } from '../middleware/auth.js';
+import { authenticateToken, blockImpersonation } from '../middleware/auth.js';
 import { handleLogoUpload } from '../middleware/uploadMiddleware.js';
 import {
   getCompanyProfile,
@@ -14,6 +14,8 @@ import {
   getInviteDetails,
   acceptCompanyInvite,
   activateInvitedUser,
+  getCompanyAuditLogs,
+  exportCompanyAuditCsv,
 } from '../controllers/companyController.js';
 
 const router = express.Router();
@@ -37,7 +39,9 @@ router.post('/logo', handleLogoUpload, uploadCompanyLogo);
 router.delete('/logo', deleteCompanyLogo);
 router.get('/members', getCompanyMembers);
 router.post('/members/invite', inviteCompanyMember);
-router.patch('/members/:memberId/role', updateMemberRole);
+router.patch('/members/:memberId/role', blockImpersonation, updateMemberRole);
 router.delete('/members/:memberId', removeCompanyMember);
+router.get('/audit-logs', getCompanyAuditLogs);
+router.get('/audit-logs/export', exportCompanyAuditCsv);
 
 export default router;

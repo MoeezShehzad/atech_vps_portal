@@ -91,9 +91,11 @@ export const handleGoogleAuth = async ({ googleId, email, firstName, lastName })
  * Generate JWT Access Token
  */
 function generateToken(user) {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) throw new Error('FATAL: JWT_SECRET environment variable must be configured.');
   return jwt.sign(
     { userId: user.userId, email: user.email },
-    process.env.JWT_SECRET || 'access-secret',
+    secret,
     { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
 }

@@ -8,8 +8,10 @@
 // ==============================================================================
 
 import prisma from '../lib/prisma.js';
+import { userHasAdminRole } from '../middleware/auth.js';
 import { sendTicketCreatedNotification, sendTicketReplyNotification } from '../services/emailService.js';
 import { calculateTicketMetrics } from '../services/ticketAutomationService.js';
+import { notifyNewSupportTicket } from '../services/securityAlertService.js';
 
 export function parseChatHistory(ticket, user = null) {
   let list = [];
@@ -159,6 +161,13 @@ export async function createTicket(req, res) {
       customerName: req.user?.fullName,
     }).catch((err) => console.warn('[Ticket Creation Email Warning]:', err.message));
 
+    // Instant Telegram / Alert notification for solo admin / support team
+    notifyNewSupportTicket({
+      ticket,
+      customerEmail: req.user?.email,
+      customerName: req.user?.fullName,
+    });
+
     res.status(201).json({
       success: true,
       message: 'Support ticket submitted successfully. An engineer will inspect your request shortly.',
@@ -196,7 +205,8 @@ export async function addCustomerMessage(req, res) {
     }
 
     const isOwner = ticket.userId === userId;
-    const isAdmin = req.user?.role?.toUpperCase() === 'ADMIN';
+    // SECURITY: exact, DB-backed admin check (never trust the role claim inside the JWT)
+    const isAdmin = !isOwner && (await userHasAdminRole(userId));
 
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ error: 'Access denied to this ticket.' });
@@ -346,7 +356,8 @@ export async function getTicketDetails(req, res) {
     }
 
     const isOwner = ticket.userId === userId;
-    const isAdmin = req.user?.role?.toUpperCase() === 'ADMIN';
+    // SECURITY: exact, DB-backed admin check (never trust the role claim inside the JWT)
+    const isAdmin = !isOwner && (await userHasAdminRole(userId));
 
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ error: 'Access denied to this ticket.' });
@@ -382,7 +393,7 @@ export async function closeUserTicket(req, res) {
       return res.status(404).json({ error: 'Support ticket not found.' });
     }
 
-    if (ticket.userId !== userId && req.user?.role?.toUpperCase() !== 'ADMIN') {
+    if (ticket.userId !== userId && !(await userHasAdminRole(userId))) {
       return res.status(403).json({ error: 'Cannot close ticket owned by another user.' });
     }
 

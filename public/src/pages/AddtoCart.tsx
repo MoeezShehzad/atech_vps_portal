@@ -54,7 +54,7 @@ export default function ServerConfigure() {
   // State Management
   const [selectedOs, setSelectedOs] = useState('ubuntu-22');
   const [selectedLocation, setSelectedLocation] = useState('us-central');
-  const [selectedTerm, setSelectedTerm] = useState('12m');
+  const [selectedTerm, setSelectedTerm] = useState(location.state?.initialTerm || '12m');
   const [selectedAddons, setSelectedAddons] = useState<string[]>([]);
 
   // Toggle Addon

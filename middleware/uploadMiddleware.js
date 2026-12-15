@@ -32,17 +32,47 @@ for (const dir of [UPLOADS_DIR, AVATARS_DIR, LOGOS_DIR]) {
   }
 }
 
-// Allowed MIME types and extensions
+// SECURITY: raster images only. SVG (can carry script) and GIF are rejected.
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/jpg',
   'image/png',
   'image/webp',
-  'image/gif',
-  'image/svg+xml',
 ]);
 
-const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg']);
+const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+
+/**
+ * SECURITY: verify the real file content (magic bytes), since the client controls
+ * both the filename and the declared MIME type.
+ */
+export function detectRasterImageType(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(12);
+    const bytesRead = fs.readSync(fd, buf, 0, 12, 0);
+    if (bytesRead >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png';
+    if (bytesRead >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
+    if (bytesRead >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function rejectIfNotRasterImage(req, res, label) {
+  if (req.file?.path && !detectRasterImageType(req.file.path)) {
+    try { fs.unlinkSync(req.file.path); } catch {}
+    res.status(400).json({ error: `Invalid ${label} file. Only PNG, JPEG and WEBP images are permitted.` });
+    return true;
+  }
+  return false;
+}
 
 /**
  * Custom file filter for images
@@ -52,7 +82,7 @@ function fileFilter(req, file, cb) {
   const mimeType = file.mimetype.toLowerCase();
 
   if (!ALLOWED_MIME_TYPES.has(mimeType) || !ALLOWED_EXTENSIONS.has(ext)) {
-    const err = new Error('Invalid file type. Only JPEG, PNG, WEBP, GIF, and SVG images are permitted.');
+    const err = new Error('Invalid file type. Only PNG, JPEG and WEBP images are permitted.');
     err.code = 'INVALID_FILE_TYPE';
     return cb(err, false);
   }
@@ -197,6 +227,8 @@ export function handleAvatarUpload(req, res, next) {
       return res.status(400).json({ error: 'No image file uploaded. Please select an image.' });
     }
 
+    if (rejectIfNotRasterImage(req, res, 'avatar image')) return;
+
     if (req.file.path) {
       const relativeFromUploads = path.relative(UPLOADS_DIR, req.file.path).replace(/\\/g, '/');
       req.file.relativeUrl = `/uploads/${relativeFromUploads}`;
@@ -223,6 +255,8 @@ export function handleLogoUpload(req, res, next) {
     if (!req.file) {
       return res.status(400).json({ error: 'No logo image file uploaded. Please select an image.' });
     }
+
+    if (rejectIfNotRasterImage(req, res, 'logo image')) return;
 
     if (req.file.path) {
       const relativeFromUploads = path.relative(UPLOADS_DIR, req.file.path).replace(/\\/g, '/');

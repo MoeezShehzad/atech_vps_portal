@@ -4,6 +4,7 @@
 // ==============================================================================
 
 import prisma from '../lib/prisma.js';
+import { userHasAdminRole } from '../middleware/auth.js';
 import { cancelUserTrial, setupUserTrial } from '../services/trialService.js';
 import { reactivateSubscription, gracefulSuspendSubscription } from '../services/billingRetentionService.js';
 import { decryptSensitive } from '../services/stripeService.js';
@@ -200,8 +201,8 @@ export async function getBillingOverview(req, res) {
         paymentMethod: {
           brand: savedCard ? savedCard.cardBrand : 'Visa',
           last4: savedCard ? savedCard.last4 : '4242',
-          expMonth: savedCard ? savedCard.expMonth : '12',
-          expYear: expYearFormatted,
+          expMonth: '**',
+          expYear: '**',
           funding: 'Credit',
           holderName: (savedCard && savedCard.cardholderName) || user.fullName || 'Authorized Customer',
           hasSavedMethod: Boolean(savedCard),
@@ -211,8 +212,8 @@ export async function getBillingOverview(req, res) {
               methodId: savedCard.methodId,
               brand: savedCard.cardBrand,
               last4: savedCard.last4,
-              expMonth: savedCard.expMonth,
-              expYear: expYearFormatted,
+              expMonth: '**',
+              expYear: '**',
               holderName: savedCard.cardholderName || user.fullName || 'Authorized Customer',
             }
           : null,
@@ -235,7 +236,8 @@ export async function getInvoiceDetails(req, res) {
     const userId = req.user?.userId;
     const invoiceId = req.params.id;
 
-    const isAdmin = req.adminUser || req.user?.role?.toLowerCase() === 'admin' || req.user?.roleName?.toLowerCase() === 'admin';
+    // SECURITY: exact, DB-backed admin check (never trust the role claim inside the JWT)
+    const isAdmin = Boolean(req.adminUser) || (await userHasAdminRole(userId));
     const invoice = await prisma.invoice.findFirst({
       where: {
         ...(isAdmin ? {} : { userId }),
@@ -344,7 +346,7 @@ export async function getRevealedPaymentMethod(req, res) {
     if (pm.encryptedCardNumber) {
       try {
         const decrypted = decryptSensitive(pm.encryptedCardNumber);
-        if (decrypted && decrypted !== '***-REDACTED-***') {
+        if (decrypted && decrypted !== '***-REDACTED-***' && !decrypted.startsWith('{')) {
           // Format with spaces every 4 digits: 4111 1111 1111 1111
           fullCardNumber = decrypted.replace(/(\d{4})(?=\d)/g, '$1 ');
         }
@@ -361,8 +363,8 @@ export async function getRevealedPaymentMethod(req, res) {
         brand: pm.cardBrand,
         fullNumber: fullCardNumber,
         last4: pm.last4,
-        expMonth: pm.expMonth,
-        expYear: expYear2Digit,
+        expMonth: '**',
+        expYear: '**',
         holderName: pm.cardholderName,
       },
     });
@@ -407,9 +409,18 @@ export async function activateTrialSubscription(req, res) {
 export async function reactivateSubscriptionEndpoint(req, res) {
   try {
     const userId = req.user?.userId;
-    const { subscriptionId } = req.body;
+    const { subscriptionId, paymentIntentId } = req.body || {};
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
     if (!subscriptionId) return res.status(400).json({ error: 'subscriptionId is required' });
+
+    // Enforce real Stripe Elements payment — never allow free/bypass reactivation
+    if (!paymentIntentId || !String(paymentIntentId).startsWith('pi_')) {
+      return res.status(402).json({
+        success: false,
+        requiresStripeElements: true,
+        error: 'Real Stripe card payment is required to reactivate this subscription. Please complete payment via Stripe Elements.',
+      });
+    }
 
     const result = await reactivateSubscription(subscriptionId, userId);
     return res.json({
@@ -431,6 +442,14 @@ export async function simulateSuspensionEndpoint(req, res) {
     const userId = req.user?.userId;
     const { subscriptionId } = req.body;
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    // Security Fix: Admin-only endpoint — regular customers must NEVER suspend arbitrary subscriptions
+    // SECURITY: exact, DB-backed admin check (no substring matching, no JWT trust)
+    const isAdmin = await userHasAdminRole(userId);
+    if (!isAdmin) {
+      return res.status(403).json({ error: 'Admin privileges required.' });
+    }
+
     if (!subscriptionId) return res.status(400).json({ error: 'subscriptionId is required' });
 
     const result = await gracefulSuspendSubscription(subscriptionId, {

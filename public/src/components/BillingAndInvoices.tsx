@@ -29,10 +29,79 @@ import {
   Loader2
 } from 'lucide-react';
 import { apiCall } from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import StripePaymentModal from './StripePaymentModal';
 import { useToast } from './Toast';
 import { jsPDF } from 'jspdf';
 import { formatDate } from '../utils/dateFormatter';
 import { TableSkeleton } from './TableSkeleton';
+import atcLogoUrl from '../assets/ATC_Logo.png';
+
+function formatUSCentralDate(dateInput?: string | Date | null): string {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  if (isNaN(d.getTime())) return formatDate(dateInput as any);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  }).format(d);
+}
+
+function formatUSCentralTime(dateInput?: string | Date | null): string {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  if (isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  }).format(d);
+}
+
+function formatUSCentralDateTime(dateInput?: string | Date | null): string {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  if (isNaN(d.getTime())) return formatDate(dateInput as any);
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  }).format(d);
+}
+
+function loadImageForPdf(src: string): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0);
+        resolve({
+          dataUrl: canvas.toDataURL('image/png'),
+          width: canvas.width,
+          height: canvas.height,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
 
 interface Invoice {
   invoiceId: string;
@@ -90,10 +159,18 @@ export default function BillingAndInvoices() {
   const [selectedInvoice, setSelectedInvoice] = useState<any>(null);
   const [showCardDetails, setShowCardDetails] = useState(false);
   const [revealedCard, setRevealedCard] = useState<any>(null);
+  const { user } = useAuth();
   const [cancellingTrialId, setCancellingTrialId] = useState<number | null>(null);
   const [reactivatingSubId, setReactivatingSubId] = useState<number | null>(null);
+  const [stripeReactivateTarget, setStripeReactivateTarget] = useState<Subscription | null>(null);
 
   const handleReactivateSubscription = async (subscriptionId: number) => {
+    const target = subscriptions.find((s) => s.subscriptionId === subscriptionId);
+    if (target) {
+      // Always charge via real Stripe Elements modal so the customer's real card is charged
+      setStripeReactivateTarget(target);
+      return;
+    }
     try {
       setReactivatingSubId(subscriptionId);
       const res = await apiCall('/billing/reactivate-subscription', {
@@ -201,17 +278,26 @@ export default function BillingAndInvoices() {
       const mutedSlate = [100, 116, 139]; // #64748b
       const lightBg = [248, 250, 252]; // #f8fafc
 
-      // Company Header - Full Name: Analytical Technical Consulting
+      // Company Header with ATC Logo - Full Name: Analytical Technical Consulting
+      const logoImg = await loadImageForPdf(atcLogoUrl);
+      let headerTextX = 20;
+      if (logoImg && logoImg.height > 0) {
+        const logoHeight = 14;
+        const logoWidth = Math.min(28, (logoImg.width / logoImg.height) * logoHeight);
+        doc.addImage(logoImg.dataUrl, 'PNG', 20, 16, logoWidth, logoHeight);
+        headerTextX = 20 + logoWidth + 4;
+      }
+
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(16);
+      doc.setFontSize(14);
       doc.setTextColor(primaryBlue[0], primaryBlue[1], primaryBlue[2]);
-      doc.text('Analytical Technical Consulting (ATC)', 20, 24);
+      doc.text('Analytical Technical Consulting (ATC)', headerTextX, 22);
 
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.5);
       doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
-      doc.text('Cloud Infrastructure & Enterprise Systems', 20, 30);
-      doc.text('Support & Inquiries: customer-support@atechconsult.com', 20, 35);
+      doc.text('Cloud Infrastructure & Enterprise Systems', headerTextX, 27.5);
+      doc.text('Support & Inquiries: customer-support@atechconsult.com', headerTextX, 32.5);
 
       // Invoice Header on Right
       doc.setFont('helvetica', 'bold');
@@ -254,6 +340,7 @@ export default function BillingAndInvoices() {
       doc.text(`${inv.customer?.city || 'Dallas'}, ${inv.customer?.country || 'United States'}`, 24, 72);
 
       // Right Card: Invoice Details
+      const invoiceTimestampSource = inv.paidDate || inv.issueDate;
       doc.setFillColor(lightBg[0], lightBg[1], lightBg[2]);
       doc.roundedRect(110, 50, 80, 26, 2, 2, 'F');
       doc.setFontSize(7.5);
@@ -263,8 +350,8 @@ export default function BillingAndInvoices() {
       doc.setFontSize(8.5);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(darkSlate[0], darkSlate[1], darkSlate[2]);
-      doc.text(`Issue Date: ${formatDate(inv.issueDate)}`, 114, 62);
-      doc.text(`Payment: ${inv.transactionId ? 'Card Gateway (' + inv.transactionId + ')' : 'Direct Card (•••• 4242)'}`, 114, 67);
+      doc.text(`Issue Date: ${formatUSCentralDate(invoiceTimestampSource)}`, 114, 62);
+      doc.text(`Timestamp: ${formatUSCentralTime(invoiceTimestampSource)} (US Central)`, 114, 67);
       doc.text('Status: Verified & Settled', 114, 72);
 
       // Table Header
@@ -333,7 +420,7 @@ export default function BillingAndInvoices() {
       if (invFee > 0) {
         y += 6;
         doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
-        doc.text('Card Fee (1.5%):', 140, y);
+        doc.text('Card Fee (3.5%):', 140, y);
         doc.setTextColor(darkSlate[0], darkSlate[1], darkSlate[2]);
         doc.text(`+$${invFee.toFixed(2)}`, 185, y, { align: 'right' });
       }
@@ -350,6 +437,11 @@ export default function BillingAndInvoices() {
       doc.text(`$${invTotal.toFixed(2)} USD`, 185, y + 3.5, { align: 'right' });
 
       // Footer
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(primaryBlue[0], primaryBlue[1], primaryBlue[2]);
+      doc.text('Link to Terms of Contract: https://www.atechconsult.com/Terms&Conditions', 105, 269, { align: 'center' });
+
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
@@ -467,7 +559,7 @@ export default function BillingAndInvoices() {
             </span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-            Expires {String(revealedCard?.expMonth || summary?.paymentMethod?.expMonth || '12').padStart(2, '0')}/{String(revealedCard?.expYear || summary?.paymentMethod?.expYear || '28').slice(-2)}
+            Expires ••/••
           </p>
         </div>
       </div>
@@ -745,21 +837,24 @@ export default function BillingAndInvoices() {
             {/* Printable Invoice Body */}
             <div className="pt-6 space-y-6 font-sans">
               {/* Header */}
-              <div className="flex justify-between items-start">
-                <div>
-                  <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 font-extrabold text-xl font-poppins">
-                    <Server className="w-6 h-6" /> Analytical Technical Consulting (ATC)
+              <div className="flex justify-between items-start gap-4">
+                <div className="flex items-start gap-3">
+                  <img src={atcLogoUrl} alt="ATC Logo" className="h-10 w-auto object-contain shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-blue-600 dark:text-blue-400 font-extrabold text-lg font-poppins leading-tight">
+                      Analytical Technical Consulting (ATC)
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Cloud Infrastructure & Enterprise Hosting Services<br />
+                      <span className="whitespace-nowrap">customer-support@atechconsult.com</span>
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Cloud Infrastructure & Enterprise Hosting Services<br />
-                    customer-support@atechconsult.com
-                  </p>
                 </div>
-                <div className="text-right">
+                <div className="text-right shrink-0">
                   <div className="text-xs text-slate-400 uppercase font-bold tracking-wider">Invoice</div>
                   <div className="text-lg font-mono font-bold text-slate-900 dark:text-white">{selectedInvoice.invoiceNumber}</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Date: {formatDate(selectedInvoice.issueDate)}
+                    {formatUSCentralDateTime(selectedInvoice.paidDate || selectedInvoice.issueDate)} (US Central)
                   </div>
                   <span className="inline-block mt-2 px-3 py-0.5 rounded-full text-xs font-bold bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-400">
                     PAID IN FULL
@@ -810,7 +905,7 @@ export default function BillingAndInvoices() {
                 </div>
                 {selectedInvoice.total > selectedInvoice.subtotal && (
                   <div className="flex justify-between text-slate-600 dark:text-slate-400">
-                    <span>Credit Card Processing Fee (1.5%):</span>
+                    <span>Credit Card Processing Fee (3.5%):</span>
                     <span className="font-mono font-bold text-slate-900 dark:text-white">+${(selectedInvoice.total - selectedInvoice.subtotal).toFixed(2)} USD</span>
                   </div>
                 )}
@@ -825,11 +920,42 @@ export default function BillingAndInvoices() {
                 <div className="font-semibold flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
                   <ShieldCheck className="w-4 h-4" /> Payment Confirmed & Verified
                 </div>
-                <div>Transaction ID: <span className="font-mono font-semibold">{selectedInvoice.transactionId}</span></div>
+                <div>Invoice Reference: <span className="font-mono font-semibold">{selectedInvoice.invoiceNumber}</span> • Settled in full</div>
+                <div className="pt-1">
+                  Link to Terms of Contract:{' '}
+                  <a
+                    href="https://www.atechconsult.com/Terms&Conditions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline font-semibold text-blue-600 dark:text-blue-400 break-all"
+                  >
+                    https://www.atechconsult.com/Terms&Conditions
+                  </a>
+                </div>
               </div>
             </div>
           </div>
         </div>
+      )}
+
+      {stripeReactivateTarget && (
+        <StripePaymentModal
+          open={Boolean(stripeReactivateTarget)}
+          onClose={() => setStripeReactivateTarget(null)}
+          onSuccess={async () => {
+            setStripeReactivateTarget(null);
+            toast.success('Payment verified via Stripe! Subscription reactivated and all VM controls unlocked.');
+            await fetchBilling();
+          }}
+          subscriptionId={stripeReactivateTarget.subscriptionId}
+          source="portal"
+          planName={stripeReactivateTarget.planName}
+          amountUsd={Number(stripeReactivateTarget.monthlyPrice || 0)}
+          customerEmail={user?.email}
+          customerName={user?.fullName}
+          title="Reactivate Subscription via Stripe"
+          subtitle={`${stripeReactivateTarget.planName} · Instant Access Restoration`}
+        />
       )}
     </div>
   );

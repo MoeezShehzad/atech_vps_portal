@@ -5,7 +5,14 @@
 
 import prisma from '../lib/prisma.js';
 import hypervService from './hypervService.js';
-import { encryptSensitive, decryptSensitive, processTestCardCharge } from './stripeService.js';
+import {
+  getStripe,
+  getOrCreateStripeCustomer,
+  formatCardBrand,
+  chargeSavedPaymentMethod,
+  encodeStripePaymentMethodRef,
+  decodeStripePaymentMethodRef,
+} from './stripeService.js';
 import {
   sendTrialStartedEmail,
   sendTrialWarningEmail,
@@ -49,14 +56,17 @@ export async function setupUserTrial({ userId, cardData, ipAddress = '' }) {
     orderBy: { createdAt: 'desc' },
   });
 
+  const existingRef = existingPm ? decodeStripePaymentMethodRef(existingPm.encryptedCardNumber) : null;
   const isReusingSaved = Boolean(
-    (cardData?.useSavedMethod || (!cardData?.cardNumber && !cardData?.accountNumber)) && existingPm
+    (cardData?.useSavedMethod || (!cardData?.stripePaymentMethodId && !cardData?.paymentMethodId)) &&
+      existingPm &&
+      existingRef?.stripePaymentMethodId
   );
 
-  let detectedBrand = 'Visa';
-  let last4 = '4242';
-  let expMonth = '12';
-  let expYear = '2028';
+  let detectedBrand = 'Card';
+  let last4 = '****';
+  let expMonth = '**';
+  let expYear = '****';
   let finalHolder = 'Authorized Customer';
 
   if (isReusingSaved) {
@@ -65,79 +75,110 @@ export async function setupUserTrial({ userId, cardData, ipAddress = '' }) {
     expMonth = existingPm.expMonth;
     expYear = existingPm.expYear;
     finalHolder = existingPm.cardholderName || 'Authorized Customer';
-    console.log(`[TRIAL SETUP] Reusing existing saved payment method: ${detectedBrand} (•••• ${last4}) for user #${userId}`);
+    console.log(`[TRIAL SETUP] Reusing existing Stripe-tokenized payment method: ${detectedBrand} (•••• ${last4}) for user #${userId}`);
   } else {
-    if (!cardData) {
-      throw new Error('Valid Credit Card, Debit Card or Bank Account is required to secure the 30-day free trial.');
+    const stripePmId = String(cardData?.stripePaymentMethodId || cardData?.paymentMethodId || '').trim();
+    if (!stripePmId || !stripePmId.startsWith('pm_')) {
+      throw new Error(
+        'A Stripe-verified card (PaymentMethod token via SetupIntent / Stripe Elements) is required to start a free trial. Raw card numbers and CVVs are never accepted or stored.'
+      );
     }
 
-    const {
-      cardNumber,
-      cardExpiry,
-      cardCvc,
-      cardholderName,
-      cardBrand: clientBrand,
-      paymentType, // 'card' or 'bank'
-      bankName,
-      routingNumber,
-      accountNumber,
-    } = cardData;
-
-    detectedBrand = clientBrand || 'Visa';
-    finalHolder = cardholderName || 'Authorized Customer';
-    let encryptedCardNumber = '';
-    let encryptedCvc = '';
-
-    if (paymentType === 'bank' || accountNumber) {
-      // Direct Bank Account / ACH
-      const cleanAccount = String(accountNumber || '').replace(/\D/g, '');
-      const cleanRouting = String(routingNumber || '').replace(/\D/g, '');
-      if (cleanAccount.length < 4) {
-        throw new Error('Please enter a valid bank account number.');
-      }
-      last4 = cleanAccount.slice(-4);
-      detectedBrand = bankName ? `Bank Account (${bankName})` : 'Direct Bank Account';
-      encryptedCardNumber = encryptSensitive(cleanAccount);
-      encryptedCvc = encryptSensitive(cleanRouting || '000000000');
-      expMonth = '12';
-      expYear = '2030';
-    } else {
-      // Credit or Debit Card
-      const cleanCard = String(cardNumber || '').replace(/[\s-]/g, '');
-      if (cleanCard.length < 13 || cleanCard.length > 19) {
-        throw new Error('Invalid card number length. Please check your credit/debit card number.');
-      }
-
-      if (cleanCard.startsWith('4')) detectedBrand = 'Visa';
-      else if (/^5[1-5]/.test(cleanCard) || /^2[2-7]/.test(cleanCard)) detectedBrand = 'Mastercard';
-      else if (/^3[47]/.test(cleanCard)) detectedBrand = 'American Express';
-      else if (/^6(?:011|5)/.test(cleanCard)) detectedBrand = 'Discover';
-
-      last4 = cleanCard.slice(-4);
-      const cleanCvc = String(cardCvc || '').replace(/\D/g, '').slice(0, 4);
-
-      const [expMonthRaw, expYearRaw] = String(cardExpiry || '12/28').split('/').map((s) => s.trim());
-      expMonth = expMonthRaw ? expMonthRaw.padStart(2, '0') : '12';
-      expYear = expYearRaw ? (expYearRaw.length === 2 ? `20${expYearRaw}` : expYearRaw) : '2028';
-
-      encryptedCardNumber = encryptSensitive(cleanCard);
-      encryptedCvc = encryptSensitive(cleanCvc || '123');
+    const stripeClient = getStripe();
+    if (!stripeClient) {
+      throw new Error('Stripe payment gateway is not configured on the server.');
     }
 
-    // Save encrypted payment method in User_Payment_Methods
+    const userRecord = await prisma.user.findUnique({
+      where: { userId },
+      select: { email: true, fullName: true },
+    });
+    if (!userRecord) {
+      throw new Error('User account not found.');
+    }
+
+    // Retrieve PaymentMethod directly from Stripe (PCI-DSS compliant: never handle raw PAN/CVV)
+    const pm = await stripeClient.paymentMethods.retrieve(stripePmId);
+    if (!pm || pm.type !== 'card' || !pm.card) {
+      throw new Error('Only Stripe-verified credit or debit cards can be used to start a free trial.');
+    }
+
+    // Anti-abuse: block repeat free trials using the same card fingerprint across accounts
+    const fingerprint = pm.card.fingerprint || null;
+    if (fingerprint) {
+      await prisma.$executeRawUnsafe(`
+        IF OBJECT_ID(N'[dbo].[Trial_Card_Fingerprints]', N'U') IS NULL
+        BEGIN
+          CREATE TABLE [dbo].[Trial_Card_Fingerprints] (
+            [fingerprint] NVARCHAR(128) NOT NULL PRIMARY KEY,
+            [user_id] INT NOT NULL,
+            [created_at] DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+          );
+        END
+      `);
+      const existingFp = await prisma.$queryRawUnsafe(
+        `SELECT TOP 1 [user_id] FROM [dbo].[Trial_Card_Fingerprints] WHERE [fingerprint] = @P1`,
+        fingerprint
+      );
+      if (Array.isArray(existingFp) && existingFp.length > 0 && Number(existingFp[0].user_id) !== Number(userId)) {
+        throw new Error('This card has already been used for a free trial on another account.');
+      }
+    }
+
+    // Ensure PaymentMethod is attached to the user's Stripe Customer for off-session conversion
+    const customer = await getOrCreateStripeCustomer({
+      email: userRecord.email,
+      name: userRecord.fullName,
+      userId,
+    });
+    const stripeCustomerId = customer.id;
+    if (!pm.customer) {
+      await stripeClient.paymentMethods.attach(stripePmId, { customer: stripeCustomerId });
+    } else if (pm.customer !== stripeCustomerId) {
+      throw new Error('This payment method belongs to a different billing profile.');
+    }
+
+    detectedBrand = formatCardBrand(pm.card.brand);
+    last4 = String(pm.card.last4 || '****').slice(-4);
+    const realExpMonth = pm.card.exp_month ? String(pm.card.exp_month).padStart(2, '0') : null;
+    const realExpYear = pm.card.exp_year ? String(pm.card.exp_year) : null;
+    finalHolder = cardData?.cardholderName || pm.billing_details?.name || userRecord.fullName || 'Authorized Customer';
+
+    const encryptedTokenRef = encodeStripePaymentMethodRef({
+      stripeCustomerId,
+      stripePaymentMethodId: stripePmId,
+      expMonth: realExpMonth,
+      expYear: realExpYear,
+    });
+
+    await prisma.userPaymentMethod.updateMany({
+      where: { userId, isDefault: true },
+      data: { isDefault: false },
+    }).catch(() => {});
+
+    // Save ONLY the encrypted Stripe token reference — zero raw PAN, zero CVV, masked expiry
     await prisma.userPaymentMethod.create({
       data: {
         userId,
         cardBrand: detectedBrand,
         last4,
-        expMonth,
-        expYear,
+        expMonth: '**',
+        expYear: '****',
         cardholderName: finalHolder,
-        encryptedCardNumber,
-        encryptedCvc,
+        encryptedCardNumber: encryptedTokenRef,
+        encryptedCvc: '',
         isDefault: true,
       },
     });
+
+    if (fingerprint) {
+      await prisma.$executeRawUnsafe(
+        `IF NOT EXISTS (SELECT 1 FROM [dbo].[Trial_Card_Fingerprints] WHERE [fingerprint] = @P1)
+         INSERT INTO [dbo].[Trial_Card_Fingerprints] ([fingerprint], [user_id]) VALUES (@P1, @P2)`,
+        fingerprint,
+        userId
+      ).catch(() => {});
+    }
   }
 
   // 2. Find VPS Basic Plan (2 vCPU Cores, 2 GB RAM, 120 GB SSD)
@@ -390,33 +431,33 @@ export async function checkExpiringTrials() {
         const chargeAmount = Number(sub.monthlyPrice || 4.99);
 
         try {
-          let txnId = `txn_trial_conv_${Date.now()}_${sub.userId}`;
-
-          // Attempt charge via Card Gateway
-          if (defaultCard) {
-            try {
-              const stripeRes = await processTestCardCharge({
-                amount: chargeAmount,
-                currency: 'usd',
-                cardBrand: defaultCard.cardBrand,
-                last4: defaultCard.last4,
-                expMonth: defaultCard.expMonth,
-                expYear: defaultCard.expYear,
-                customerEmail: sub.user.email,
-                customerName: sub.user.fullName,
-                metadata: {
-                  userId: String(sub.userId),
-                  subscriptionId: String(sub.subscriptionId),
-                  type: 'TRIAL_AUTO_CONVERSION',
-                },
-              });
-              if (stripeRes && stripeRes.transactionId) {
-                txnId = stripeRes.transactionId;
-              }
-            } catch (stripeErr) {
-              console.warn('[Card Auto-Charge Notice, fallback to internal ledger]:', stripeErr.message);
-            }
+          // SECURITY: Trial conversion MUST succeed via real Stripe off-session charge.
+          // Never fall back to marking an invoice PAID when Stripe fails or no token exists.
+          const stripeRef = defaultCard ? decodeStripePaymentMethodRef(defaultCard.encryptedCardNumber) : null;
+          if (!defaultCard || !stripeRef?.stripePaymentMethodId || !stripeRef?.stripeCustomerId) {
+            throw new Error('No Stripe-tokenized payment method available for trial auto-conversion.');
           }
+
+          const stripeRes = await chargeSavedPaymentMethod({
+            amount: chargeAmount,
+            currency: 'usd',
+            customerId: stripeRef.stripeCustomerId,
+            paymentMethodId: stripeRef.stripePaymentMethodId,
+            customerEmail: sub.user.email,
+            customerName: sub.user.fullName,
+            offSession: true,
+            metadata: {
+              userId: String(sub.userId),
+              subscriptionId: String(sub.subscriptionId),
+              type: 'TRIAL_AUTO_CONVERSION',
+            },
+          });
+
+          if (!stripeRes || stripeRes.status !== 'succeeded' || !stripeRes.transactionId) {
+            throw new Error(`Stripe trial conversion charge did not succeed (status: ${stripeRes?.status || 'unknown'}).`);
+          }
+
+          const txnId = stripeRes.transactionId;
 
           // 1. Generate Official Paid Invoice
           const invoiceNumber = `INV-${now.getFullYear()}-${String(sub.subscriptionId).padStart(4, '0')}`;
@@ -486,7 +527,20 @@ export async function checkExpiringTrials() {
             },
           }).catch(() => {});
         } catch (convErr) {
-          console.error(`[Trial Conversion Error] for user ${sub.user.email}:`, convErr.message);
+          console.error(`[Trial Conversion Payment Failed] for user ${sub.user.email}:`, convErr.message);
+          // Suspend trial subscription instead of granting free active service
+          await prisma.subscription.update({
+            where: { subscriptionId: sub.subscriptionId },
+            data: { status: 'SUSPENDED', suspendedAt: now },
+          }).catch(() => {});
+          await prisma.activityLog.create({
+            data: {
+              userId: sub.userId,
+              action: 'TRIAL_CONVERSION_PAYMENT_FAILED',
+              status: 'FAILED',
+              details: `Trial auto-conversion charge ($${chargeAmount.toFixed(2)} USD) failed and subscription #${sub.subscriptionId} was suspended: ${convErr.message}`,
+            },
+          }).catch(() => {});
         }
       }
     }

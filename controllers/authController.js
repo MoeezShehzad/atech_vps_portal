@@ -8,12 +8,39 @@ import { sendVerificationEmail, sendPasswordResetEmail } from '../services/email
 import { setupUserTrial } from '../services/trialService.js';
 import { generateAndSendOTP, verifyOTP } from '../services/otpService.js';
 import { autoLinkPendingInvites } from './companyController.js';
+import {
+  recordLoginActivityAsync,
+  checkIpLoginThrottle,
+  registerIpLoginFailure,
+  checkLoginSoftLockout,
+  registerFailedAttemptLockout,
+  clearFailedAttemptLockout,
+  verifySecurityActionToken,
+  computePasswordAgeWarning,
+} from '../services/deviceGeoService.js';
+import { extractClientIp } from '../services/auditLogService.js';
+import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
+import { recordTermsAcceptance } from '../services/billingPolicyService.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
-const JWT_SECRET = process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  throw new Error('FATAL: JWT_SECRET environment variable must be configured.');
+}
 const JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || JWT_SECRET;
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || JWT_SECRET;
 const JWT_VERIFY_SECRET = process.env.JWT_VERIFY_SECRET || JWT_SECRET;
+const JWT_SUDO_SECRET = process.env.JWT_SUDO_SECRET || JWT_SECRET;
+
+// SECURITY: Every token carries an explicit `typ` claim. authenticateToken only accepts typ 'access',
+// so refresh / sudo / reset / verify tokens can never be replayed as a login session.
+export const TOKEN_TYPES = Object.freeze({
+  ACCESS: 'access',
+  REFRESH: 'refresh',
+  SUDO: 'sudo',
+  RESET: 'reset',
+  VERIFY: 'verify',
+});
 const FRONTEND_URL = process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://172.24.210.109:5174';
 const BACKEND_URL = process.env.BACKEND_URL || process.env.SERVER_URL || 'http://172.24.210.109:5000';
 // Google OAuth strictly forbids private IP addresses (RFC 1918). It requires localhost or a public FQDN domain.
@@ -24,23 +51,23 @@ const GOOGLE_CALLBACK_URL = process.env.GOOGLE_CALLBACK_URL || 'http://localhost
 // 1. Generate short-lived Access Token (15 minutes)
 export const generateAccessToken = (userId, email, roles) => {
   return jwt.sign(
-    { userId, email, roles },
+    { userId, email, roles, typ: TOKEN_TYPES.ACCESS },
     JWT_ACCESS_SECRET,
     { expiresIn: '15m' }
   );
 };
 
 // 2. Generate long-lived Refresh Token (7 days) and save to DB
-export const createAndStoreRefreshToken = async (userId) => {
+export const createAndStoreRefreshTokenWithId = async (userId) => {
   const refreshToken = jwt.sign(
-    { userId },
+    { userId, typ: TOKEN_TYPES.REFRESH },
     JWT_REFRESH_SECRET,
     { expiresIn: '7d' }
   );
 
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-  await prisma.refreshToken.create({
+  const created = await prisma.refreshToken.create({
     data: {
       token: refreshToken,
       userId,
@@ -48,7 +75,35 @@ export const createAndStoreRefreshToken = async (userId) => {
     },
   });
 
-  return refreshToken;
+  return { token: refreshToken, sessionId: created.id };
+};
+
+export const createAndStoreRefreshToken = async (userId) => {
+  const { token } = await createAndStoreRefreshTokenWithId(userId);
+  return token;
+};
+
+// Helper to fetch a user's primary organization (for logoUrl & company branding persistence across refreshes)
+const fetchPrimaryOrgForAuth = async (userId) => {
+  try {
+    const org = await prisma.organization.findFirst({
+      where: {
+        OR: [
+          { ownerId: userId },
+          { members: { some: { userId, status: 'active' } } },
+        ],
+      },
+      select: {
+        orgId: true,
+        name: true,
+        logo_url: true,
+        ownerId: true,
+      },
+    });
+    return org || null;
+  } catch {
+    return null;
+  }
 };
 
 // 3. Helper to set HttpOnly Cookie
@@ -256,12 +311,21 @@ export const googleAuthCallback = async (req, res) => {
     await autoLinkPendingInvites(user.userId, user.email);
 
     // 4. Issue Refresh Token in HttpOnly cookie
-    const refreshToken = await createAndStoreRefreshToken(user.userId);
+    const { token: refreshToken, sessionId } = await createAndStoreRefreshTokenWithId(user.userId);
     setRefreshTokenCookie(res, refreshToken);
 
     await prisma.user.update({
       where: { userId: user.userId },
       data: { lastLoginAt: new Date() },
+    });
+
+    // Record Google OAuth login with Device, Browser, OS, Geo-IP & New-Device email check
+    recordLoginActivityAsync({
+      req,
+      user,
+      method: 'Google OAuth',
+      sessionId,
+      success: true,
     });
 
     // 5. Redirect back to Vite frontend securely WITHOUT tokens or PII in URL.
@@ -270,6 +334,80 @@ export const googleAuthCallback = async (req, res) => {
   } catch (error) {
     console.error('Google Callback Processing Error:', error);
     return res.redirect(`${returnTo}/login?error=oauth_failed`);
+  }
+};
+
+// --- CHECK EMAIL AVAILABILITY (For Checkout Guest vs Existing User Detection) ---
+export const checkEmailAvailability = async (req, res) => {
+  try {
+    const rawEmail = String(req.body?.email || '').trim().toLowerCase();
+    if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawEmail)) {
+      return res.status(400).json({ exists: false, valid: false, error: 'Please enter a valid email address.' });
+    }
+
+    const existingUser = await prisma.user.findUnique({
+      where: { email: rawEmail },
+      select: { userId: true, provider: true, emailVerified: true, isActive: true },
+    });
+
+    if (!existingUser) {
+      return res.json({ exists: false, valid: true });
+    }
+
+    return res.json({
+      exists: true,
+      valid: true,
+      provider: existingUser.provider || 'LOCAL',
+      emailVerified: Boolean(existingUser.emailVerified),
+      isActive: Boolean(existingUser.isActive),
+    });
+  } catch (err) {
+    console.error('[checkEmailAvailability Error]:', err.message);
+    return res.status(500).json({ exists: false, error: 'Unable to verify email right now.' });
+  }
+};
+
+// --- CHECK PHONE AVAILABILITY (For Checkout & Account Settings Duplicate Phone Prevention) ---
+export const checkPhoneAvailability = async (req, res) => {
+  try {
+    const rawPhone = String(req.body?.phone || '').trim();
+    if (!rawPhone || !isValidInternationalPhone(rawPhone)) {
+      return res.status(400).json({
+        exists: false,
+        valid: false,
+        error: 'Please enter a valid international phone number (7–15 digits).',
+      });
+    }
+
+    // If caller is authenticated, automatically exclude their own userId so their saved phone is never flagged as duplicate
+    let excludeUserId = null;
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      try {
+        const decoded = jwt.verify(authHeader.slice(7).trim(), JWT_ACCESS_SECRET);
+        if (decoded?.typ === TOKEN_TYPES.ACCESS && (decoded?.userId || decoded?.id)) {
+          excludeUserId = Number(decoded.userId || decoded.id);
+        }
+      } catch {
+        // Ignore expired/invalid bearer token on public check endpoint
+      }
+    }
+    if (!excludeUserId && req.body?.excludeUserId && !Number.isNaN(Number(req.body.excludeUserId))) {
+      excludeUserId = Number(req.body.excludeUserId);
+    }
+
+    const dup = await findDuplicatePhoneOwner(prisma, rawPhone, excludeUserId);
+
+    return res.json({
+      exists: dup.exists,
+      valid: true,
+      message: dup.exists
+        ? 'This phone number is already registered to another account.'
+        : 'Phone number is available.',
+    });
+  } catch (err) {
+    console.error('[checkPhoneAvailability Error]:', err.message);
+    return res.status(500).json({ exists: false, error: 'Unable to verify phone number right now.' });
   }
 };
 
@@ -317,6 +455,17 @@ export const register = async (req, res) => {
       return res.status(400).json({ error: 'A user with this email already exists.' });
     }
 
+    const trimmedPhone = phone ? String(phone).trim() : '';
+    if (trimmedPhone) {
+      if (!isValidInternationalPhone(trimmedPhone)) {
+        return res.status(400).json({ error: 'Please enter a valid international phone number (7–15 digits).' });
+      }
+      const phoneDup = await findDuplicatePhoneOwner(prisma, trimmedPhone);
+      if (phoneDup.exists) {
+        return res.status(409).json({ error: 'This phone number is already registered to another account.' });
+      }
+    }
+
     const passwordHash = await bcrypt.hash(password, 10);
 
     const customerRole = await prisma.role.findUnique({
@@ -357,6 +506,15 @@ export const register = async (req, res) => {
 
     // Auto-link pending team invitations
     await autoLinkPendingInvites(newUser.userId, newUser.email);
+
+    // Record tamper-evident Terms of Contract acceptance (UTC timestamp + IP + User-Agent)
+    recordTermsAcceptance({
+      customerId: newUser.userId,
+      email: newUser.email,
+      source: req.body?.termsSource || (cardData ? 'TRIAL_SIGNUP' : 'SIGNUP_OR_CHECKOUT'),
+      ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '',
+      userAgent: req.headers['user-agent'] || '',
+    }).catch((err) => console.warn('[TermsAcceptance] Non-blocking log warning:', err.message));
 
     let trialResult = null;
     if (cardData && cardData.cardNumber) {
@@ -410,7 +568,7 @@ export const register = async (req, res) => {
 
     // Otherwise standard email verification flow with 6-digit OTP
     const verificationToken = jwt.sign(
-      { userId: newUser.userId, email: newUser.email },
+      { userId: newUser.userId, email: newUser.email, typ: TOKEN_TYPES.VERIFY },
       JWT_VERIFY_SECRET,
       { expiresIn: '24h' }
     );
@@ -492,6 +650,9 @@ export const verifyEmailHandler = async (req, res) => {
   try {
     // 1. Verify token signature
     const decoded = jwt.verify(token, JWT_VERIFY_SECRET);
+    if (decoded.typ && decoded.typ !== TOKEN_TYPES.VERIFY) {
+      throw new Error('Invalid verification token type');
+    }
 
     // 2. Mark emailVerified as true
     let user = await prisma.user.update({
@@ -540,7 +701,7 @@ export const resendVerificationHandler = async (req, res) => {
     }
 
     const verificationToken = jwt.sign(
-      { userId: user.userId, email: user.email },
+      { userId: user.userId, email: user.email, typ: TOKEN_TYPES.VERIFY },
       JWT_VERIFY_SECRET,
       { expiresIn: '24h' }
     );
@@ -590,9 +751,18 @@ export const login = async (req, res) => {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
+  // Separate source-IP throttling (prevents credential stuffing without DoS-locking victim accounts)
+  const ipThrottle = checkIpLoginThrottle(req);
+  if (ipThrottle.throttled) {
+    return res.status(429).json({
+      error: `Too many sign-in attempts from this network. Please wait ${ipThrottle.retryAfterMinutes} minute(s) and try again.`,
+    });
+  }
+
   try {
+    const normalizedEmail = email.toLowerCase().trim();
     const user = await prisma.user.findUnique({
-      where: { email: email.toLowerCase().trim() },
+      where: { email: normalizedEmail },
       include: {
         userRoles: {
           include: {
@@ -603,7 +773,9 @@ export const login = async (req, res) => {
     });
 
     if (!user || !user.isActive) {
-      return res.status(401).json({ error: 'Invalid email or account is inactive.' });
+      // Never reveal whether an email exists to the caller
+      registerIpLoginFailure(req);
+      return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
     if (!user.emailVerified) {
@@ -618,24 +790,39 @@ export const login = async (req, res) => {
       });
     }
 
+    // Per-(account + source IP) temporary soft lockout (~15 min after 5 failures)
+    const lockState = checkLoginSoftLockout(user.email, req);
+    if (lockState.locked) {
+      return res.status(429).json({
+        error: `Too many sign-in attempts. Please wait ${lockState.retryAfterMinutes} minute(s) and try again, or reset your password.`,
+      });
+    }
+
     const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
     if (!isPasswordValid) {
-      await prisma.securityLog.create({
-        data: {
-          userId: user.userId,
-          action: 'FAILED_LOGIN_ATTEMPT',
-          ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
-          result: 'FAILED',
-          details: `Failed password authentication attempt for user ${user.email}`,
-        },
-      }).catch(() => {});
-      return res.status(401).json({ error: 'Invalid credentials.' });
+      registerIpLoginFailure(req);
+      const lockRes = registerFailedAttemptLockout(user.email, req);
+      recordLoginActivityAsync({
+        req,
+        user,
+        method: 'Password',
+        success: false,
+        failureReason: `Failed password authentication attempt #${lockRes.count} for ${user.email}`,
+      });
+      if (lockRes.locked) {
+        return res.status(429).json({
+          error: `Too many sign-in attempts. Please wait ${lockRes.lockedMinutes} minute(s) and try again, or reset your password.`,
+        });
+      }
+      return res.status(401).json({ error: 'Invalid email or password.' });
     }
+
+    clearFailedAttemptLockout(user.email, req);
 
     const roles = user.userRoles.map((ur) => ur.role.roleName);
 
     const accessToken = generateAccessToken(user.userId, user.email, roles);
-    const refreshToken = await createAndStoreRefreshToken(user.userId);
+    const { token: refreshToken, sessionId } = await createAndStoreRefreshTokenWithId(user.userId);
 
     setRefreshTokenCookie(res, refreshToken);
 
@@ -647,20 +834,24 @@ export const login = async (req, res) => {
     // Auto-link pending team invitations on login
     await autoLinkPendingInvites(user.userId, user.email);
 
-    // Record successful login in security audit trail
-    await prisma.securityLog.create({
-      data: {
-        userId: user.userId,
-        action: 'USER_LOGIN',
-        ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
-        result: 'SUCCESS',
-        details: `Successful web authentication session initialized (${req.headers['user-agent'] || 'Modern Web Browser'})`,
-      },
-    }).catch(() => {});
+    // Record enriched login (Device, Browser, OS, City/Country, Public IP + New-Device alert email)
+    recordLoginActivityAsync({
+      req,
+      user,
+      method: 'Password',
+      sessionId,
+      success: true,
+    });
+
+    const [primaryOrg, passwordAgeWarning] = await Promise.all([
+      fetchPrimaryOrgForAuth(user.userId),
+      computePasswordAgeWarning(user),
+    ]);
 
     res.json({
       message: 'Login successful',
       accessToken,
+      passwordAgeWarning,
       user: {
         userId: user.userId,
         fullName: user.fullName,
@@ -668,16 +859,27 @@ export const login = async (req, res) => {
         phone: user.phone,
         address: user.address,
         city: user.city,
+        state: user.state || null,
         postalCode: user.postalCode,
         country: user.country,
         accountType: user.accountType || 'individual',
-        companyName: user.companyName || null,
+        companyName: user.companyName || primaryOrg?.name || null,
         companySize: user.companySize || null,
+        avatarUrl: user.avatar_url || null,
+        companyLogoUrl: primaryOrg?.logo_url || null,
+        organization: primaryOrg
+          ? {
+              orgId: primaryOrg.orgId,
+              name: primaryOrg.name,
+              logoUrl: primaryOrg.logo_url || null,
+              isOwner: primaryOrg.ownerId === user.userId,
+            }
+          : null,
         roles,
       },
     });
   } catch (error) {
-    res.status(500).json({ error: 'Login failed', details: error.message });
+    res.status(500).json({ error: 'Login failed' });
   }
 };
 
@@ -688,6 +890,16 @@ export const refreshTokenHandler = async (req, res) => {
 
     if (!oldRefreshToken) {
       return res.status(401).json({ error: 'Refresh token missing.' });
+    }
+
+    // SECURITY: refresh cookie must be a genuine refresh token (never an access/sudo/reset token)
+    try {
+      const decodedRefresh = jwt.verify(oldRefreshToken, JWT_REFRESH_SECRET);
+      if (decodedRefresh.typ && decodedRefresh.typ !== TOKEN_TYPES.REFRESH) {
+        return res.status(401).json({ error: 'Invalid refresh token.' });
+      }
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired refresh token.' });
     }
 
     const storedToken = await prisma.refreshToken.findUnique({
@@ -739,6 +951,8 @@ export const refreshTokenHandler = async (req, res) => {
 
     setRefreshTokenCookie(res, newRefreshToken);
 
+    const primaryOrg = await fetchPrimaryOrgForAuth(storedToken.user.userId);
+
     return res.json({
       accessToken: newAccessToken,
       user: {
@@ -748,11 +962,22 @@ export const refreshTokenHandler = async (req, res) => {
         phone: storedToken.user.phone,
         address: storedToken.user.address,
         city: storedToken.user.city,
+        state: storedToken.user.state || null,
         postalCode: storedToken.user.postalCode,
         country: storedToken.user.country,
         accountType: storedToken.user.accountType || 'individual',
-        companyName: storedToken.user.companyName || null,
+        companyName: storedToken.user.companyName || primaryOrg?.name || null,
         companySize: storedToken.user.companySize || null,
+        avatarUrl: storedToken.user.avatar_url || null,
+        companyLogoUrl: primaryOrg?.logo_url || null,
+        organization: primaryOrg
+          ? {
+              orgId: primaryOrg.orgId,
+              name: primaryOrg.name,
+              logoUrl: primaryOrg.logo_url || null,
+              isOwner: primaryOrg.ownerId === storedToken.user.userId,
+            }
+          : null,
         roles,
       },
     });
@@ -799,6 +1024,7 @@ export const getProfile = async (req, res) => {
         phone: true,
         address: true,
         city: true,
+        state: true,
         postalCode: true,
         country: true,
         accountType: true,
@@ -855,7 +1081,7 @@ export const forgotPasswordHandler = async (req, res) => {
 
     // Generate fallback short-lived reset token (1 hour)
     const resetToken = jwt.sign(
-      { userId: user.userId, email: user.email, purpose: 'pwd_reset' },
+      { userId: user.userId, email: user.email, purpose: 'pwd_reset', typ: TOKEN_TYPES.RESET },
       JWT_SECRET,
       { expiresIn: '1h' }
     );
@@ -917,7 +1143,7 @@ export const resetPasswordHandler = async (req, res) => {
       return res.status(400).json({ error: 'Invalid or expired password reset link. Please request a new one.' });
     }
 
-    if (decoded.purpose !== 'pwd_reset') {
+    if (decoded.typ !== TOKEN_TYPES.RESET || decoded.purpose !== 'pwd_reset') {
       return res.status(400).json({ error: 'Invalid reset token purpose.' });
     }
 
@@ -932,14 +1158,30 @@ export const resetPasswordHandler = async (req, res) => {
       },
     });
 
-    // Revoke old refresh tokens for security
+    // Revoke ALL active refresh tokens so any attacker session is killed immediately
     await prisma.refreshToken.deleteMany({
       where: { userId: decoded.userId },
     });
 
+    const resetUser = await prisma.user.findUnique({
+      where: { userId: decoded.userId },
+      select: { email: true },
+    }).catch(() => null);
+    if (resetUser?.email) clearFailedAttemptLockout(resetUser.email);
+
+    await prisma.securityLog.create({
+      data: {
+        userId: decoded.userId,
+        action: 'PASSWORD_RESET',
+        ipAddress: extractClientIp(req) || 'unknown',
+        result: 'SUCCESS',
+        details: 'Password reset completed via recovery link; all active sessions revoked.',
+      },
+    }).catch(() => {});
+
     return res.json({
       success: true,
-      message: 'Your password has been successfully reset. You may now log in.',
+      message: 'Your password has been successfully reset. All previous sessions have been signed out.',
     });
   } catch (error) {
     console.error('resetPasswordHandler error:', error);
@@ -981,13 +1223,13 @@ export const sendOtpHandler = async (req, res) => {
       // Auto-link pending team invitations on OTP verification
       await autoLinkPendingInvites(user?.userId, normalizedEmail);
         fallbackToken = jwt.sign(
-          { userId: user.userId, email: user.email },
+          { userId: user.userId, email: user.email, typ: TOKEN_TYPES.VERIFY },
           JWT_VERIFY_SECRET,
           { expiresIn: '24h' }
         );
       } else if (purpose === 'PASSWORD_RESET') {
         fallbackToken = jwt.sign(
-          { userId: user.userId, email: user.email, purpose: 'pwd_reset' },
+          { userId: user.userId, email: user.email, purpose: 'pwd_reset', typ: TOKEN_TYPES.RESET },
           JWT_SECRET,
           { expiresIn: '1h' }
         );
@@ -1095,6 +1337,8 @@ export const verifyOtpHandler = async (req, res) => {
       const refreshToken = await createAndStoreRefreshToken(user.userId);
       setRefreshTokenCookie(res, refreshToken);
 
+      const primaryOrg = await fetchPrimaryOrgForAuth(user.userId);
+
       return res.json({
         success: true,
         verified: true,
@@ -1107,10 +1351,21 @@ export const verifyOtpHandler = async (req, res) => {
           email: user.email,
           phone: user.phone,
           accountType: user.accountType || 'individual',
-          companyName: user.companyName || null,
+          companyName: user.companyName || primaryOrg?.name || null,
           companySize: user.companySize || null,
+          avatarUrl: user.avatar_url || null,
+          companyLogoUrl: primaryOrg?.logo_url || null,
+          organization: primaryOrg
+            ? {
+                orgId: primaryOrg.orgId,
+                name: primaryOrg.name,
+                logoUrl: primaryOrg.logo_url || null,
+                isOwner: primaryOrg.ownerId === user.userId,
+              }
+            : null,
           address: user.address,
           city: user.city,
+          state: user.state || null,
           country: user.country,
           roles,
           emailVerified: true,
@@ -1129,7 +1384,7 @@ export const verifyOtpHandler = async (req, res) => {
       }
 
       const resetToken = jwt.sign(
-        { userId: user.userId, email: user.email, purpose: 'pwd_reset' },
+        { userId: user.userId, email: user.email, purpose: 'pwd_reset', typ: TOKEN_TYPES.RESET },
         JWT_SECRET,
         { expiresIn: '15m' }
       );
@@ -1214,14 +1469,26 @@ export const resetPasswordOtpHandler = async (req, res) => {
       },
     });
 
-    // Revoke old refresh tokens for security
+    // Revoke ALL active refresh tokens so any attacker session is killed immediately
     await prisma.refreshToken.deleteMany({
       where: { userId: user.userId },
     });
 
+    clearFailedAttemptLockout(user.email);
+
+    await prisma.securityLog.create({
+      data: {
+        userId: user.userId,
+        action: 'PASSWORD_RESET',
+        ipAddress: extractClientIp(req) || 'unknown',
+        result: 'SUCCESS',
+        details: 'Password reset completed via OTP; all active sessions revoked.',
+      },
+    }).catch(() => {});
+
     return res.json({
       success: true,
-      message: 'Your password has been successfully updated. You can now sign in with your new password.',
+      message: 'Your password has been successfully updated. All previous sessions have been signed out.',
     });
   } catch (error) {
     console.error('[resetPasswordOtpHandler Error]:', error);
@@ -1335,8 +1602,9 @@ export const verifySudoOtpHandler = async (req, res) => {
         email: user.email,
         sudo: true,
         scope: 'PRIVILEGED_OPS',
+        typ: TOKEN_TYPES.SUDO,
       },
-      JWT_SECRET,
+      JWT_SUDO_SECRET,
       { expiresIn: '15m' }
     );
 
@@ -1357,6 +1625,67 @@ export const verifySudoOtpHandler = async (req, res) => {
   } catch (error) {
     console.error('[verifySudoOtpHandler Error]:', error);
     return res.status(500).json({ error: 'Failed to verify privileged authorization code.' });
+  }
+};
+
+/**
+ * GET /api/auth/security-action?token=<jwt>&choice=confirm|secure
+ * Handles "Yes, this was me" and "No, this wasn't me (Revoke Sessions & Reset)" email links.
+ */
+export const securityActionHandler = async (req, res) => {
+  const token = String(req.query.token || '').trim();
+  const choice = String(req.query.choice || '').trim().toLowerCase();
+
+  if (!token || !['confirm', 'secure'].includes(choice)) {
+    return res.redirect(`${FRONTEND_URL}/login?securityNotice=invalid_link`);
+  }
+
+  try {
+    const decoded = verifySecurityActionToken(token);
+    const clientIp = extractClientIp(req) || 'unknown';
+
+    if (choice === 'confirm') {
+      await prisma.securityLog.create({
+        data: {
+          userId: decoded.userId,
+          action: 'SECURITY_ALERT_CONFIRMED_BY_USER',
+          ipAddress: clientIp.slice(0, 45),
+          result: 'SUCCESS',
+          details: JSON.stringify({
+            alertType: decoded.alertType,
+            reportedIp: decoded.ipAddress,
+            message: `User confirmed activity from ${decoded.ipAddress} as legitimate.`,
+          }),
+        },
+      }).catch(() => {});
+
+      return res.redirect(`${FRONTEND_URL}/dashboard?tab=security&securityNotice=confirmed`);
+    }
+
+    // choice === 'secure': Immediately revoke ALL active RefreshTokens & send user to password reset
+    const revoked = await prisma.refreshToken.deleteMany({
+      where: { userId: decoded.userId },
+    });
+
+    await prisma.securityLog.create({
+      data: {
+        userId: decoded.userId,
+        action: 'SECURITY_ALERT_ESCALATED_REVOKE',
+        ipAddress: clientIp.slice(0, 45),
+        result: 'SUCCESS',
+        details: JSON.stringify({
+          alertType: decoded.alertType,
+          reportedIp: decoded.ipAddress,
+          revokedSessions: revoked.count,
+          message: `User reported unrecognized activity from ${decoded.ipAddress}; revoked ${revoked.count} active session(s) and initiated password reset.`,
+        }),
+      },
+    }).catch(() => {});
+
+    return res.redirect(`${FRONTEND_URL}/forgot-password?alert=secured`);
+  } catch (err) {
+    console.warn('[securityActionHandler Warn]:', err.message);
+    return res.redirect(`${FRONTEND_URL}/forgot-password?alert=expired_link`);
   }
 };
 

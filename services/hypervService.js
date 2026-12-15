@@ -35,6 +35,20 @@ const detectedGw = getLinuxDefaultGateway();
 const gwHost = detectedGw ? `http://${detectedGw}:5050` : null;
 
 // Host agent candidates (prioritize direct Windows host gateway on Hyper-V Default Switch)
+
+// SECURITY: Shared secret sent on every request to the Windows Hyper-V host agent.
+// Must match HYPERV_AGENT_SECRET configured on the agent host.
+const HYPERV_AGENT_SECRET = String(process.env.HYPERV_AGENT_SECRET || '');
+if (!HYPERV_AGENT_SECRET) {
+  console.warn('[HYPER-V] WARNING: HYPERV_AGENT_SECRET is not set. The Hyper-V agent will reject all requests (401).');
+}
+export function hypervAgentHeaders(extra = {}) {
+  return {
+    ...extra,
+    ...(HYPERV_AGENT_SECRET ? { 'X-HyperV-Agent-Secret': HYPERV_AGENT_SECRET } : {}),
+  };
+}
+
 const PRIMARY_HOST = process.env.HYPERV_HOST_URL || process.env.HYPERV_AGENT_URL || gwHost || 'http://172.18.240.1:5050';
 const HOST_CANDIDATES = [
   PRIMARY_HOST,
@@ -51,15 +65,20 @@ class HyperVService {
   constructor() {
     this.activeHost = PRIMARY_HOST;
     this.lastHostCheck = 0;
+    this.lastOfflineCheck = 0;
   }
 
   /**
-   * Fast pre-flight check to verify which host agent is reachable.
-   * Prevents long hangs if the host agent is offline.
+   * Fast parallel pre-flight check to verify which host agent is reachable.
+   * Uses parallel Promise.any + 5s offline backoff so dashboard NEVER hangs if agent restarts.
    */
   async findReachableHost(forceCheck = false) {
-    if (!forceCheck && this.activeHost && Date.now() - this.lastHostCheck < 15000) {
+    const now = Date.now();
+    if (!forceCheck && this.activeHost && now - this.lastHostCheck < 15000) {
       return this.activeHost;
+    }
+    if (!forceCheck && this.lastOfflineCheck && now - this.lastOfflineCheck < 5000) {
+      return null;
     }
 
     const dynGw = getLinuxDefaultGateway();
@@ -69,23 +88,28 @@ class HyperVService {
       this.activeHost,
       dynGwUrl,
       ...HOST_CANDIDATES.filter((h) => h !== this.activeHost)
-    ].filter(Boolean);
+    ].filter((v, i, a) => v && a.indexOf(v) === i);
 
-    for (const host of candidates) {
-      try {
-        const ping = await fetch(`${host}/health`, {
-          method: 'GET',
-          signal: AbortSignal.timeout(1800),
-        });
-        if (ping.ok) {
-          this.activeHost = host;
-          this.lastHostCheck = Date.now();
+    try {
+      const winner = await Promise.any(
+        candidates.map(async (host) => {
+          const ping = await fetch(`${host}/health`, {
+            method: 'GET',
+            headers: hypervAgentHeaders(),
+            signal: AbortSignal.timeout(1000),
+          });
+          if (!ping.ok) throw new Error('not ok');
           return host;
-        }
-      } catch (_) {}
+        })
+      );
+      this.activeHost = winner;
+      this.lastHostCheck = Date.now();
+      this.lastOfflineCheck = 0;
+      return winner;
+    } catch (_) {
+      this.lastOfflineCheck = Date.now();
+      return null;
     }
-
-    return null;
   }
 
   async isHostReachable(forceCheck = false) {
@@ -99,7 +123,7 @@ class HyperVService {
    */
   async dispatchToHost(endpoint, method = 'POST', body = null) {
     const isLongOp = endpoint.includes('/create') || endpoint.includes('/rebuild');
-    const isMediumOp = endpoint.includes('/destroy') || endpoint.includes('/power') || endpoint.includes('/resize');
+    const isMediumOp = endpoint.includes('/destroy') || endpoint.includes('/power') || endpoint.includes('/resize') || endpoint.includes('/volumes/');
     const timeoutMs = isLongOp ? 180000 : (isMediumOp ? 60000 : 25000);
 
     const host = await this.findReachableHost();
@@ -114,7 +138,7 @@ class HyperVService {
 
       const response = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json' },
+        headers: hypervAgentHeaders({ 'Content-Type': 'application/json' }),
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -334,6 +358,7 @@ class HyperVService {
    * Rebuild VM with clean OS image
    */
   async rebuildVM({ vmName, ramMb, cpuCount, diskGb, templatePath, adminUsername, adminPassword, sshPublicKey }) {
+
     return await this.dispatchToHost('/api/hyperv/rebuild', 'POST', {
       vmName,
       ramMb,
@@ -344,6 +369,139 @@ class HyperVService {
       adminPassword,
       sshPublicKey,
     });
+  }
+
+  /**
+   * Create a secondary Synology NAS volume (E:\STORAGE-VOLUMES) and optionally attach it to a VM
+   */
+  async createVolume({ volumeName, userId, sizeGb, vmName = '', volumesRoot }) {
+    console.log(`[HYPER-V] Creating secondary NAS volume '${volumeName}' (${sizeGb} GB) for user #${userId}`);
+    return await this.dispatchToHost('/api/hyperv/volumes/create', 'POST', {
+      volumeName,
+      userId,
+      sizeGb,
+      vmName,
+      volumesRoot,
+    });
+  }
+
+  /**
+   * Hot-attach a secondary NAS volume to a VM
+   */
+  async attachVolume({ vmName, vhdxPath }) {
+    console.log(`[HYPER-V] Attaching secondary volume '${vhdxPath}' to VM '${vmName}'`);
+    return await this.dispatchToHost('/api/hyperv/volumes/attach', 'POST', {
+      vmName,
+      vhdxPath,
+    });
+  }
+
+  /**
+   * Safely detach a secondary NAS volume from a VM (preserves VHDX file)
+   */
+  async detachVolume({ vmName, vhdxPath }) {
+    console.log(`[HYPER-V] Detaching secondary volume '${vhdxPath}' from VM '${vmName}'`);
+    return await this.dispatchToHost('/api/hyperv/volumes/detach', 'POST', {
+      vmName,
+      vhdxPath,
+    });
+  }
+
+  /**
+   * Expand a secondary NAS volume
+   */
+  async resizeVolume({ vhdxPath, sizeGb }) {
+    console.log(`[HYPER-V] Expanding secondary volume '${vhdxPath}' to ${sizeGb} GB`);
+    return await this.dispatchToHost('/api/hyperv/volumes/resize', 'POST', {
+      vhdxPath,
+      sizeGb,
+    });
+  }
+
+  /**
+   * Permanently delete a secondary NAS volume from E:\STORAGE-VOLUMES
+   */
+  async deleteVolume({ vhdxPath, vmName = '' }) {
+    console.log(`[HYPER-V] Permanently deleting secondary volume '${vhdxPath}'`);
+    return await this.dispatchToHost('/api/hyperv/volumes/delete', 'POST', {
+      vhdxPath,
+      vmName,
+    });
+  }
+
+  /**
+   * Clone / Snapshot a secondary NAS volume on E:\STORAGE-VOLUMES
+   */
+  async cloneVolume({ sourceVhdxPath, newVolumeName, userId, volumesRoot }) {
+    console.log(`[HYPER-V] Cloning secondary volume '${sourceVhdxPath}' -> '${newVolumeName}'`);
+    return await this.dispatchToHost('/api/hyperv/volumes/clone', 'POST', {
+      sourceVhdxPath,
+      newVolumeName,
+      userId,
+      volumesRoot,
+    });
+  }
+
+  /**
+   * Fetch fast VHDX physical usage stats from host
+   */
+  async getVolumeStats(paths = []) {
+    return await this.dispatchToHost('/api/hyperv/volumes/stats', 'POST', { paths });
+  }
+
+  /**
+   * Ship a sanitized structured log entry to D:\CUSTOMER-VMS\<vmName>\Logs\<category>.jsonl
+   * Non-throwing best-effort helper so logging never interrupts user workflows.
+   */
+  async appendVmLog(payload) {
+    try {
+      if (!payload || !payload.vmName) return { status: 'SKIPPED' };
+      const host = await this.findReachableHost();
+      if (!host) return { status: 'OFFLINE_SKIPPED' };
+      const res = await fetch(`${host}/api/hyperv/logs/append`, {
+        method: 'POST',
+        headers: hypervAgentHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(1500),
+      });
+      return res.ok ? await res.json().catch(() => ({ status: 'SUCCESS' })) : { status: 'SKIPPED' };
+    } catch (_) {
+      return { status: 'OFFLINE_SKIPPED' };
+    }
+  }
+
+  /**
+   * Read per-VM structured JSONL logs from the Windows Hyper-V host.
+   */
+  async getVmLogs(vmName, { category = 'all', level = '', search = '', limit = 100, includeArchived = false } = {}) {
+    const qs = new URLSearchParams({
+      vmName: String(vmName || ''),
+      category: String(category || 'all'),
+      level: String(level || ''),
+      search: String(search || ''),
+      limit: String(limit || 100),
+      includeArchived: includeArchived ? 'true' : 'false',
+    });
+    return await this.dispatchToHost(`/api/hyperv/logs?${qs.toString()}`, 'GET');
+  }
+
+  /**
+   * Fetch Windows Event Log entries (VMMS-Admin / Worker-Admin) for a VM.
+   */
+  async getVmHostEvents(vmName = '', { hours = 24, limit = 100 } = {}) {
+    const qs = new URLSearchParams({
+      vmName: String(vmName || ''),
+      hours: String(hours || 24),
+      limit: String(limit || 100),
+    });
+    return await this.dispatchToHost(`/api/hyperv/logs/host-events?${qs.toString()}`, 'GET');
+  }
+
+  /**
+   * Fetch Disk Guard & storage health for D:\ (VMs/Logs) and E:\ (NAS Archive).
+   */
+  async getLogDiskHealth(fresh = false) {
+    return await this.dispatchToHost(`/api/hyperv/logs/disk-health?fresh=${fresh ? 'true' : 'false'}`, 'GET');
   }
 }
 

@@ -125,6 +125,11 @@ export default function Footer() {
                 </Link>
               </li>
               <li>
+                <Link to="/support" className="text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-white transition-colors">
+                  Support
+                </Link>
+              </li>
+              <li>
                 <Link to="/contact" className="text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-white transition-colors">
                   Contact
                 </Link>
@@ -191,7 +196,7 @@ export default function Footer() {
           </div>
           <div className="flex items-center gap-6">
             <Link to="/privacy" className="hover:text-blue-600 dark:hover:text-white transition-colors">Privacy Policy</Link>
-            <Link to="/terms" className="hover:text-blue-600 dark:hover:text-white transition-colors">Terms of Service</Link>
+            <Link to="/Terms&Conditions" className="hover:text-blue-600 dark:hover:text-white transition-colors">Terms and Conditions</Link>
             <Link to="/refund-policy" className="hover:text-blue-600 dark:hover:text-white transition-colors">Refund Policy</Link>
           </div>
         </div>

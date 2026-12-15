@@ -42,3 +42,7 @@ uploads/logos/*
 # OS metadata
 .DS_Store
 Thumbs.db
+
+public/dist-admin/
+public/dist-support/
+backend_logs/

@@ -4,7 +4,7 @@
 // ==============================================================================
 
 import express from 'express';
-import { authenticateToken, requireAdmin } from '../middleware/auth.js';
+import { authenticateToken, requireAdmin, blockImpersonation } from '../middleware/auth.js';
 import {
   getAdminOverview,
   getAdminUsers,
@@ -41,11 +41,17 @@ import {
   markInvoiceAsPaid,
   voidAdminInvoice,
   adminUpdateSubscription,
+  getBroadcastMetadataLovs,
+  previewBroadcastRecipients,
+  getCustomerEmailAuditLogs,
   dispatchBroadcastNotification,
   getBroadcastJobStatus,
   getBroadcastHistory,
   getAdminReports,
   exportAdminReportCSV,
+  getAdminVmLogs,
+  getAdminLogDiskHealth,
+  lookupIpAuditTrail,
 } from '../controllers/adminController.js';
 
 const router = express.Router();
@@ -53,6 +59,8 @@ const router = express.Router();
 // All routes here strictly require valid JWT and Admin role in database
 router.use(authenticateToken);
 router.use(requireAdmin);
+// SECURITY: an impersonation session can never use the admin suite
+router.use(blockImpersonation);
 
 // 1. Host Telemetry & Fleet Overview
 router.get('/overview', getAdminOverview);
@@ -70,8 +78,11 @@ router.post('/impersonate/:userId', impersonateUser);
 router.get('/fleet/vms', getFleetVMs);
 router.post('/fleet/vms/:vmId/power', adminPowerControl);
 
-// 4. Cluster Audit Trail
+// 4. Cluster Audit Trail & Per-VM Forensic Logs
 router.get('/audit-logs', getAdminAuditLogs);
+router.get('/vms/:vmName/logs', getAdminVmLogs);
+router.get('/logs/disk-health', getAdminLogDiskHealth);
+router.get('/logs/ip-lookup', lookupIpAuditTrail);
 
 // 5. Complete Financial & Payments Management
 router.get('/billing/overview', getAdminBillingOverview);
@@ -95,6 +106,9 @@ router.patch('/subscriptions/:id', adminUpdateSubscription);
 router.get('/announcements', getAnnouncements);
 router.post('/announcements', createAnnouncement);
 router.delete('/announcements/:id', deleteAnnouncement);
+router.get('/broadcasts/lovs', getBroadcastMetadataLovs);
+router.post('/broadcasts/preview-recipients', previewBroadcastRecipients);
+router.get('/broadcasts/email-logs', getCustomerEmailAuditLogs);
 router.post('/broadcasts/dispatch', dispatchBroadcastNotification);
 router.get('/broadcasts/job/:jobId', getBroadcastJobStatus);
 router.get('/broadcasts/history', getBroadcastHistory);

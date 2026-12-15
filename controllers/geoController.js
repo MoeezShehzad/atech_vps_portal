@@ -114,20 +114,25 @@ export const getProvinces = async (req, res) => {
 
     let provinces = [];
     if (targetCountryId) {
-      provinces = await prisma.$queryRawUnsafe(
-        `
-        SELECT 
-          ProvinceID AS id,
-          RTRIM(ProvinceName) AS name,
-          RTRIM(ProvinceCode) AS code,
-          PK_Country_ID AS countryId
-        FROM [UM].[UM_Provinces]
-        WHERE (IsDeleted = 0 OR IsDeleted IS NULL)
-          AND PK_Country_ID = @P1
-        ORDER BY ProvinceName ASC
-        `,
-        targetCountryId
-      );
+      try {
+        provinces = await prisma.$queryRawUnsafe(
+          `
+          SELECT 
+            ProvinceID AS id,
+            RTRIM(ProvinceName) AS name,
+            RTRIM(ProvinceCode) AS code,
+            PK_Country_ID AS countryId
+          FROM [UM].[UM_Provinces]
+          WHERE (IsDeleted = 0 OR IsDeleted IS NULL)
+            AND PK_Country_ID = @P1
+          ORDER BY ProvinceName ASC
+          `,
+          targetCountryId
+        );
+      } catch (sqlErr) {
+        console.warn('[Geo API Notice] [UM].[UM_Provinces] query failed, falling back to country-state-city:', sqlErr.message);
+        provinces = [];
+      }
     }
 
     // If database returned provinces, return them
@@ -278,40 +283,45 @@ export const getCities = async (req, res) => {
     } else if (provinceId && !isNaN(Number(provinceId))) {
       // Case 2: Numeric provinceId -> Query MS SQL Server [UM].[UM_Cities]
       const numProvId = Number(provinceId);
-      let sqlCities;
-      if (search && typeof search === 'string' && search.trim()) {
-        const prefix = `${search.trim()}%`;
-        sqlCities = await prisma.$queryRawUnsafe(
-          `
-          SELECT TOP (${maxLimit})
-            CityID AS id,
-            RTRIM(CityName) AS name,
-            RTRIM(CityCode) AS code,
-            PK_Province_ID AS provinceId
-          FROM [UM].[UM_Cities]
-          WHERE (IsDeleted = 0 OR IsDeleted IS NULL)
-            AND PK_Province_ID = @P1
-            AND CityName LIKE @P2
-          ORDER BY CityName ASC
-          `,
-          numProvId,
-          prefix
-        );
-      } else {
-        sqlCities = await prisma.$queryRawUnsafe(
-          `
-          SELECT TOP (${maxLimit})
-            CityID AS id,
-            RTRIM(CityName) AS name,
-            RTRIM(CityCode) AS code,
-            PK_Province_ID AS provinceId
-          FROM [UM].[UM_Cities]
-          WHERE (IsDeleted = 0 OR IsDeleted IS NULL)
-            AND PK_Province_ID = @P1
-          ORDER BY CityName ASC
-          `,
-          numProvId
-        );
+      let sqlCities = [];
+      try {
+        if (search && typeof search === 'string' && search.trim()) {
+          const prefix = `${search.trim()}%`;
+          sqlCities = await prisma.$queryRawUnsafe(
+            `
+            SELECT TOP (${maxLimit})
+              CityID AS id,
+              RTRIM(CityName) AS name,
+              RTRIM(CityCode) AS code,
+              PK_Province_ID AS provinceId
+            FROM [UM].[UM_Cities]
+            WHERE (IsDeleted = 0 OR IsDeleted IS NULL)
+              AND PK_Province_ID = @P1
+              AND CityName LIKE @P2
+            ORDER BY CityName ASC
+            `,
+            numProvId,
+            prefix
+          );
+        } else {
+          sqlCities = await prisma.$queryRawUnsafe(
+            `
+            SELECT TOP (${maxLimit})
+              CityID AS id,
+              RTRIM(CityName) AS name,
+              RTRIM(CityCode) AS code,
+              PK_Province_ID AS provinceId
+            FROM [UM].[UM_Cities]
+            WHERE (IsDeleted = 0 OR IsDeleted IS NULL)
+              AND PK_Province_ID = @P1
+            ORDER BY CityName ASC
+            `,
+            numProvId
+          );
+        }
+      } catch (sqlErr) {
+        console.warn('[Geo API Notice] [UM].[UM_Cities] query failed, falling back to country-state-city:', sqlErr.message);
+        sqlCities = [];
       }
       if (sqlCities && sqlCities.length > 0) {
         cities = sqlCities.map((c) => ({

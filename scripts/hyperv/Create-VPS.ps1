@@ -102,9 +102,16 @@ try {
 
     # 5. Hardware Configuration
     Set-VMProcessor -VMName $VMName -Count $CPUCount
-    $TargetBytes = [int64]$RAMMB * 1MB
-    Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false -StartupBytes $TargetBytes
-    Write-Output "[HARDWARE] Configured $CPUCount vCPUs and $([math]::Round($RAMMB / 1024, 1)) GB Dedicated Static RAM (Dynamic Memory Disabled)."
+
+    # Route VM Checkpoints / Snapshots to Secondary Synology NAS (E:\SYNOLOGY-SNAPSHOTS)
+    if (Test-Path "E:\") {
+        $NasSnapshotDir = Join-Path -Path "E:\SYNOLOGY-SNAPSHOTS" -ChildPath $VMName
+        New-Item -Path $NasSnapshotDir -ItemType Directory -Force | Out-Null
+        Set-VM -Name $VMName -SnapshotFileLocation $NasSnapshotDir -ErrorAction SilentlyContinue
+        Write-Output "[SNAPSHOTS] Configured VM snapshot storage on Synology NAS: $NasSnapshotDir"
+    }
+    $StaticRamBytes = [int64]$RAMMB * 1MB
+    Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false -StartupBytes $StaticRamBytes
 
     # 6. Firmware & Secure Boot Configuration
     # Disable Secure Boot for Linux / ISO to prevent "unsigned image hash not allowed" boot failures

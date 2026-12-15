@@ -16,6 +16,7 @@ export interface User {
   phone?: string;
   address?: string;
   city?: string;
+  state?: string;
   postalCode?: string;
   zip?: string;
   postal_code?: string;
@@ -25,8 +26,8 @@ export interface User {
   companySize?: string;
   role?: string;
   roles?: string[];
-  avatarUrl?: string;
-  companyLogoUrl?: string;
+  avatarUrl?: string | null;
+  companyLogoUrl?: string | null;
   organization?: {
     orgId: number;
     name: string;

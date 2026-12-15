@@ -1,5 +1,5 @@
 import express from 'express';
-import authenticateToken from '../middleware/authMiddleware.js';
+import authenticateToken, { blockImpersonation } from '../middleware/authMiddleware.js';
 import { getMe, updateMe, updatePassword, uploadAvatar, deleteAvatar } from '../controllers/userController.js';
 import { handleAvatarUpload } from '../middleware/uploadMiddleware.js';
 
@@ -17,7 +17,7 @@ router.post('/me/avatar', authenticateToken, handleAvatarUpload, uploadAvatar);
 router.delete('/me/avatar', authenticateToken, deleteAvatar);
 
 // 4. Set or Update Password (PATCH /api/users/me/password)
-router.patch('/me/password', authenticateToken, updatePassword);
-router.put('/me/password', authenticateToken, updatePassword);
+router.patch('/me/password', authenticateToken, blockImpersonation, updatePassword);
+router.put('/me/password', authenticateToken, blockImpersonation, updatePassword);
 
 export default router;

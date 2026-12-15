@@ -10,11 +10,20 @@ export const authenticateToken = (req, res, next) => {
     return res.status(401).json({ error: 'Access token missing or malformed.' });
   }
 
-  const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+  const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+  if (!secret) {
+    return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+  }
 
   jwt.verify(token, secret, (err, decoded) => {
     if (err) {
       return res.status(401).json({ error: 'Invalid or expired token.' });
+    }
+
+    // SECURITY: only genuine access tokens may authenticate API requests.
+    // Refresh, sudo, password-reset and email-verification tokens are rejected.
+    if (!decoded || decoded.typ !== 'access') {
+      return res.status(401).json({ error: 'Invalid token type.' });
     }
 
     const rolesArray = Array.isArray(decoded.roles)
@@ -26,6 +35,7 @@ export const authenticateToken = (req, res, next) => {
     req.user = {
       ...decoded,
       userId: decoded.userId || decoded.id || decoded.sub,
+      isImpersonated: decoded.isImpersonated === true,
       roles: rolesArray,
       role: rolesArray.some((r) => String(r).toLowerCase() === 'admin' || String(r).toLowerCase() === 'superuser')
         ? 'Admin'
@@ -35,5 +45,7 @@ export const authenticateToken = (req, res, next) => {
     next();
   });
 };
+
+export { blockImpersonation } from './auth.js';
 
 export default authenticateToken;

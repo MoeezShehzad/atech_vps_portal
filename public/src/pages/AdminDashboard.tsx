@@ -15,6 +15,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDebounce } from '../hooks/useDebounce';
+import AdminForensicLogsPanel from '../components/AdminForensicLogsPanel';
+import AdminNotificationCenter from '../components/AdminNotificationCenter';
 import {
   Server,
   Users,
@@ -143,6 +145,48 @@ export default function AdminDashboard() {
   // Users & Roles & Ghost Mode
   const [users, setUsers] = useState<any[]>([]);
   const [userSearch, setUserSearch] = useState('');
+  const [showCreateStaffModal, setShowCreateStaffModal] = useState(false);
+  const [creatingStaff, setCreatingStaff] = useState(false);
+  const [staffForm, setStaffForm] = useState({
+    fullName: '',
+    email: '',
+    role: 'Support_Staff' as 'Support_Staff' | 'Admin',
+    password: '',
+  });
+
+  const generateTempStaffPassword = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*';
+    let pwd = '';
+    for (let i = 0; i < 16; i++) {
+      pwd += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    setStaffForm((prev) => ({ ...prev, password: pwd }));
+  };
+
+  const handleCreateStaffAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!staffForm.fullName.trim() || !staffForm.email.trim() || staffForm.password.length < 8) {
+      toast.warning('Please enter name, valid email, and a password of at least 8 characters.');
+      return;
+    }
+    setCreatingStaff(true);
+    try {
+      const res = await apiCall('/admin/users/create-staff', {
+        method: 'POST',
+        body: JSON.stringify(staffForm),
+      });
+      if (res?.success) {
+        toast.success(res.message || 'Staff account created successfully.');
+        setShowCreateStaffModal(false);
+        setStaffForm({ fullName: '', email: '', role: 'Support_Staff', password: '' });
+        fetchUsers();
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to create staff account');
+    } finally {
+      setCreatingStaff(false);
+    }
+  };
   const debouncedUserSearch = useDebounce(userSearch, 350);
   const [impersonatingId, setImpersonatingId] = useState<number | null>(null);
   const [userRoleFilter, setUserRoleFilter] = useState<string>('ALL');
@@ -728,7 +772,7 @@ export default function AdminDashboard() {
         const cardFee = Number((total - subtotal).toFixed(2));
         y += 6;
         doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
-        doc.text('Card Fee (1.5%):', 140, y);
+        doc.text('Card Fee (3.5%):', 140, y);
         doc.setTextColor(darkSlate[0], darkSlate[1], darkSlate[2]);
         doc.text(`+$${cardFee.toFixed(2)}`, 185, y, { align: 'right' });
       }
@@ -745,6 +789,19 @@ export default function AdminDashboard() {
       doc.text(`$${total.toFixed(2)}`, 185, y + 4, { align: 'right' });
 
       // Footer
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(primaryBlue[0], primaryBlue[1], primaryBlue[2]);
+      doc.text('Link to Terms of Contract: https://www.atechconsult.com/Terms&Conditions', 105, 269, { align: 'center' });
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(primaryBlue[0], primaryBlue[1], primaryBlue[2]);
+      doc.text('Link to Terms of Contract: https://www.atechconsult.com/Terms&Conditions', 105, 269, { align: 'center' });
+
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(mutedSlate[0], mutedSlate[1], mutedSlate[2]);
@@ -1415,7 +1472,7 @@ export default function AdminDashboard() {
 
         {/* Navigation Items */}
         <nav className="p-3 space-y-1.5 overflow-y-auto flex-1">
-          {navItems.map((item) => {
+          {navItems.filter((i) => i.id !== 'tickets').map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
@@ -1474,6 +1531,27 @@ export default function AdminDashboard() {
 
         {/* Bottom Actions */}
         <div className="p-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+          {/* Open Dedicated Support Desk */}
+          <button
+            type="button"
+            onClick={() => {
+              const { protocol, hostname, port } = window.location;
+              const url = hostname.startsWith('admin.')
+                ? `${protocol}//support.${hostname.slice('admin.'.length)}${port ? `:${port}` : ''}`
+                : port === '5175'
+                ? `${protocol}//${hostname}:5176`
+                : 'https://support.atechconsult.com';
+              window.open(url, '_blank', 'noopener,noreferrer');
+            }}
+            title={sidebarCollapsed ? 'Open Support Desk' : undefined}
+            className={`w-full flex items-center rounded-xl text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors ${
+              sidebarCollapsed ? 'justify-center p-3' : 'px-3.5 py-2.5 gap-2.5'
+            }`}
+          >
+            <LifeBuoy className="w-4 h-4 text-emerald-500" />
+            {!sidebarCollapsed && <span>Support Desk ↗</span>}
+          </button>
+
           {/* Back to Client Portal */}
           <button
             type="button"
@@ -1678,8 +1756,127 @@ export default function AdminDashboard() {
                 >
                   Search
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateStaffModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold cursor-pointer shadow-xs whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Staff / Admin
+                </button>
               </div>
             </div>
+
+            {/* Create Internal Staff / Admin Modal */}
+            {showCreateStaffModal && (
+              <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+                <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
+                  <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                        Create Internal Staff / Admin
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Creates a verified account directly (no customer signup or trial).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateStaffModal(false)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleCreateStaffAccount} className="p-6 space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Full Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={staffForm.fullName}
+                        onChange={(e) => setStaffForm({ ...staffForm, fullName: e.target.value })}
+                        placeholder="e.g. John Doe"
+                        className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Work Email
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={staffForm.email}
+                        onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })}
+                        placeholder="e.g. name@example.com"
+                        className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Portal Role
+                      </label>
+                      <select
+                        value={staffForm.role}
+                        onChange={(e) => setStaffForm({ ...staffForm, role: e.target.value as 'Support_Staff' | 'Admin' })}
+                        className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value="Support_Staff">Support Staff (support.atechconsult.com only)</option>
+                        <option value="Admin">Administrator (admin + support portals)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Temporary Password
+                        </label>
+                        <button
+                          type="button"
+                          onClick={generateTempStaffPassword}
+                          className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
+                        >
+                          Generate Strong Password
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        minLength={8}
+                        value={staffForm.password}
+                        onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
+                        placeholder="Minimum 8 characters"
+                        className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <div className="pt-2 flex items-center justify-end gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateStaffModal(false)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={creatingStaff}
+                        className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold shadow-xs"
+                      >
+                        {creatingStaff ? 'Creating...' : 'Create Account'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
 
             {/* Role Filter Pills */}
             <div className="px-5 flex items-center gap-2 overflow-x-auto pb-1">
@@ -2482,236 +2679,7 @@ export default function AdminDashboard() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Broadcast Campaign Composer */}
-              <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 shadow-xs space-y-4">
-                <h3 className="font-bold text-slate-900 dark:text-white text-base font-poppins flex items-center gap-2">
-                  <Mail className="w-4 h-4 text-blue-600" /> Dispatch New Mass Announcement
-                </h3>
-
-                <form onSubmit={handleDispatchBroadcast} className="space-y-4">
-                  {/* Audience Selector */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Target Customer Audience
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {[
-                        { id: 'all', title: 'All Users', desc: 'Global platform broadcast' },
-                        { id: 'vps_owners', title: 'Active VPS Owners', desc: 'Tenants with deployed VMs' },
-                        { id: 'service_providers', title: 'Service Providers', desc: 'Resellers and B2B partners' },
-                        { id: 'unpaid', title: 'Pending Invoices', desc: 'Customers awaiting checkout' },
-                      ].map((aud) => (
-                        <label
-                          key={aud.id}
-                          className={`flex items-start gap-3 p-3 rounded-xl border text-xs cursor-pointer transition-all ${
-                            broadcastAudience === aud.id
-                              ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/40 text-blue-900 dark:text-blue-100 font-semibold'
-                              : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 text-slate-600 dark:text-slate-400'
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name="broadcastAudience"
-                            value={aud.id}
-                            checked={broadcastAudience === aud.id}
-                            onChange={() => setBroadcastAudience(aud.id as any)}
-                            className="mt-0.5 text-blue-600"
-                          />
-                          <div>
-                            <span className="font-bold block text-slate-900 dark:text-white">{aud.title}</span>
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">{aud.desc}</span>
-                          </div>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Delivery Channels */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Delivery Channels
-                    </label>
-                    <div className="flex items-center gap-6 p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700">
-                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={broadcastInApp}
-                          onChange={(e) => setBroadcastInApp(e.target.checked)}
-                          className="rounded text-blue-600"
-                        />
-                        <span>In-App Announcement Center</span>
-                      </label>
-
-                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={broadcastEmail}
-                          onChange={(e) => setBroadcastEmail(e.target.checked)}
-                          className="rounded text-blue-600"
-                        />
-                        <span>Safe Throttled Email Queue</span>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Priority */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Campaign Priority
-                    </label>
-                    <select
-                      value={broadcastPriority}
-                      onChange={(e) => setBroadcastPriority(e.target.value as any)}
-                      className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200"
-                    >
-                      <option value="normal">Normal Broadcast (Standard notification)</option>
-                      <option value="high">High Priority (Urgent maintenance notice)</option>
-                      <option value="urgent">Critical Security Warning (Immediate banner)</option>
-                    </select>
-                  </div>
-
-                  {/* Subject */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Broadcast Title / Subject
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Scheduled Network Maintenance on ATC Cloud Cluster..."
-                      value={broadcastSubject}
-                      onChange={(e) => setBroadcastSubject(e.target.value)}
-                      required
-                      className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-900 dark:text-white"
-                    />
-                  </div>
-
-                  {/* Message Body */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      Message Body (Supports multi-line text)
-                    </label>
-                    <textarea
-                      rows={5}
-                      placeholder="Enter the complete bulletin details, impacted services, schedule, and customer action items..."
-                      value={broadcastBody}
-                      onChange={(e) => setBroadcastBody(e.target.value)}
-                      required
-                      className="w-full p-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white leading-relaxed resize-none"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={broadcastSending}
-                    className="w-full py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    <Send className={`w-4 h-4 ${broadcastSending ? 'animate-spin' : ''}`} />
-                    <span>{broadcastSending ? 'Queuing Campaign...' : 'Launch Safe Broadcast Campaign'}</span>
-                  </button>
-                </form>
-              </div>
-
-              {/* Right Column: Live Progress & History */}
-              <div className="lg:col-span-5 space-y-6">
-                {/* Active Broadcast Job Monitor */}
-                {activeBroadcastJob && (
-                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-blue-300 dark:border-blue-800 p-5 shadow-md space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
-                        Live Broadcast Tracker
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          activeBroadcastJob.status === 'COMPLETED'
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-blue-100 text-blue-700 animate-pulse'
-                        }`}
-                      >
-                        {activeBroadcastJob.status}
-                      </span>
-                    </div>
-
-                    <h4 className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                      {activeBroadcastJob.title}
-                    </h4>
-
-                    {/* Progress Bar */}
-                    <div className="space-y-1">
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden">
-                        <div
-                          className="bg-blue-600 h-2.5 rounded-full transition-all duration-500"
-                          style={{
-                            width: `${
-                              activeBroadcastJob.totalRecipients > 0
-                                ? Math.round((activeBroadcastJob.sentCount / activeBroadcastJob.totalRecipients) * 100)
-                                : 100
-                            }%`,
-                          }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500">
-                        <span>
-                          Delivered {activeBroadcastJob.sentCount} of {activeBroadcastJob.totalRecipients} emails
-                        </span>
-                        <span className="font-mono font-bold">
-                          {activeBroadcastJob.totalRecipients > 0
-                            ? Math.round((activeBroadcastJob.sentCount / activeBroadcastJob.totalRecipients) * 100)
-                            : 100}
-                          %
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Past Broadcast History */}
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
-                  <h4 className="font-bold text-slate-900 dark:text-white text-sm font-poppins flex items-center justify-between">
-                    <span>Recent Broadcast Dispatches</span>
-                    <button
-                      type="button"
-                      onClick={fetchBroadcasts}
-                      className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      Refresh
-                    </button>
-                  </h4>
-
-                  <div className="space-y-3 max-h-96 overflow-y-auto">
-                    {broadcastHistory.map((item) => (
-                      <div
-                        key={item.id}
-                        className="p-3.5 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-100 dark:border-slate-800 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold text-xs text-slate-900 dark:text-white line-clamp-1">
-                            {item.title}
-                          </span>
-                          <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-200 dark:bg-slate-700 font-mono text-slate-700 dark:text-slate-300">
-                            {item.targetAudience || item.audience || 'All Users'}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                          {item.message}
-                        </p>
-                        <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1">
-                          <span>{formatDateTime(item.startedAt || item.createdAt)}</span>
-                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                            ✓ {item.sentCount || 'All'} Delivered
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                    {broadcastHistory.length === 0 && (
-                      <p className="text-center py-6 text-xs text-slate-400">
-                        No previous broadcast campaigns dispatched yet.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
+            <AdminNotificationCenter />
           </div>
         )}
 
@@ -4301,6 +4269,8 @@ export default function AdminDashboard() {
         )}
 
         {activeTab === 'audit' && (
+          <div className="space-y-6">
+          <AdminForensicLogsPanel />
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
             <div className="p-5 border-b border-slate-100 dark:border-slate-800">
               <h3 className="font-bold text-slate-900 dark:text-white text-base font-poppins">
@@ -4335,6 +4305,7 @@ export default function AdminDashboard() {
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         )}
 
@@ -4987,7 +4958,7 @@ export default function AdminDashboard() {
                 </div>
                 {Number(selectedInvoiceReceipt.total || selectedInvoiceReceipt.amount || 0) > Number(selectedInvoiceReceipt.subtotal || 0) && Number(selectedInvoiceReceipt.subtotal || 0) > 0 && (
                   <div className="flex justify-between text-slate-500 font-mono">
-                    <span>Credit Card Processing Fee (1.5%):</span>
+                    <span>Credit Card Processing Fee (3.5%):</span>
                     <span>+${(Number(selectedInvoiceReceipt.total || selectedInvoiceReceipt.amount || 0) - Number(selectedInvoiceReceipt.subtotal || 0)).toFixed(2)}</span>
                   </div>
                 )}
@@ -4998,6 +4969,19 @@ export default function AdminDashboard() {
                   </span>
                 </div>
               </div>
+            </div>
+
+            {/* Terms of Contract Notice */}
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">Link to Terms of Contract: </span>
+              <a
+                href="https://www.atechconsult.com/Terms&Conditions"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-600 dark:text-blue-400 underline font-medium break-all"
+              >
+                https://www.atechconsult.com/Terms&Conditions
+              </a>
             </div>
 
             {/* Bottom Modal Actions */}

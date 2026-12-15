@@ -15,8 +15,11 @@ import {
   sendVmFailureAlertToSupport
 } from '../services/emailService.js';
 import firewallService from '../services/firewallService.js';
-import { generateGuacamoleToken, buildRdpConnectionPayload } from '../services/guacamoleService.js';
+import { generateGuacamoleToken, registerGuacamoleTicket, buildRdpConnectionPayload } from '../services/guacamoleService.js';
+import { registerConsoleTicket } from '../services/terminalService.js';
 import { sanitizeInfrastructureError } from '../lib/errorSanitizer.js';
+import { autoExpandPrimaryOsFilesystem, getPlanNasQuota, autoFormatAndMountOnGuest } from './volumeController.js';
+import { logVmEvent, extractClientIp, extractActorContext } from '../services/auditLogService.js';
 
 // Concurrency lock: prevents double-click race conditions on active subscription slots
 const activeProvisioningSlots = new Set();
@@ -184,6 +187,7 @@ export async function getUserVMs(req, res) {
         ipPool: true,
         subscription: true,
         backups: true,
+        storageVolumes: true,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -377,6 +381,16 @@ export async function getUserVMs(req, res) {
         vCPU: vm.cpuCores,
         ramGB: vm.ramGb,
         diskGB: vm.storageGb,
+        secondaryVolumes: (vm.storageVolumes || []).map((sv) => ({
+          volumeId: sv.volumeId,
+          name: sv.name,
+          sizeGb: sv.sizeGb,
+          storageType: sv.storageType,
+          vhdxPath: sv.vhdxPath,
+          status: sv.status,
+          busInfo: sv.busInfo,
+          monthlyPrice: Number(sv.monthlyPrice || 0),
+        })),
         bandwidthGb: vm.plan?.bandwidthMbps || 80,
         bandwidthUsedGb: parseFloat(Math.min(vm.plan?.bandwidthMbps || 80, (((vm.vmId * 7.3 + 14.2) % ((vm.plan?.bandwidthMbps || 80) * 0.7)) + 4.2)).toFixed(1)),
         backupEnabled: Boolean(vm.backupEnabled),
@@ -438,7 +452,7 @@ export async function deployVM(req, res) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    const { planId, imageId, vmName, customCpu, customRam, customStorage, username, password, authMethod, sshKeyId, sshPublicKey, appId, enableBackups } = req.body;
+    const { planId, imageId, vmName, customCpu, customRam, customStorage, secondaryStorageGb, attachVolumeId, username, password, authMethod, sshKeyId, sshPublicKey, appId, enableBackups } = req.body;
     const adminPassword = (password && password.trim()) ? password.trim() : '';
 
     let resolvedPublicKey = '';
@@ -509,42 +523,10 @@ export async function deployVM(req, res) {
       )
     );
 
-    const osNameLower = (image?.name || '').toLowerCase();
-    const isWindowsServer = isWindows && (
-      osNameLower.includes('server') ||
-      osNameLower.includes('2022') ||
-      osNameLower.includes('2025') ||
-      (image?.version && (String(image.version).includes('2022') || String(image.version).includes('2025')))
-    );
-    let defaultOsUser = 'ubuntu';
-    if (isWindows) {
-      defaultOsUser = isWindowsServer ? 'Administrator' : 'user';
-    } else if (osNameLower.includes('alma') || osNameLower.includes('centos') || osNameLower.includes('rhel') || osNameLower.includes('rocky')) {
-      defaultOsUser = 'admin';
-    } else if (osNameLower.includes('debian')) {
-      defaultOsUser = 'user';
-    }
-
-    const adminUsername = (username && username.trim())
-      ? (isWindows
-          ? (isWindowsServer
-              ? (username.toLowerCase() === 'user' ? 'Administrator' : username.trim())
-              : (username.toLowerCase() === 'administrator' ? 'user' : username.trim()))
-          : username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
-      : defaultOsUser;
-
-    let defaultOsPassword = 'root';
-    if (isWindows) {
-      if (osNameLower.includes('2025') || (image?.version && String(image.version).includes('2025'))) {
-        defaultOsPassword = 'Admin@123';
-      } else if (osNameLower.includes('2022') || (image?.version && String(image.version).includes('2022'))) {
-        defaultOsPassword = 'admin@123';
-      } else {
-        defaultOsPassword = 'Admin@123';
-      }
-    }
-
-    const effectiveAdminPassword = (password && password.trim()) ? password.trim() : defaultOsPassword;
+    const adminUsername = (username && username.trim() && username.toLowerCase() !== 'ubuntu')
+      ? (isWindows ? (username.toLowerCase() === 'administrator' ? 'user' : username.trim()) : username.trim().toLowerCase().replace(/[^a-z0-9_-]/g, ''))
+      : (isWindows ? 'user' : 'ubuntu');
+    const effectiveAdminPassword = isWindows ? (password && password.trim() ? password.trim() : '') : (password && password.trim() ? password.trim() : 'root');
 
     // Get an active HyperV host
     let host = await prisma.hyperVHost.findFirst({
@@ -584,15 +566,15 @@ export async function deployVM(req, res) {
       });
     }
 
-    // Specs calculation — enforce subscription plan limits for TRIAL accounts and hardware max bounds
-    const isTrialSub = subscription.status === 'TRIAL';
-    const maxAllowedCpu = isTrialSub ? (subscription.plan?.cpuCores || 2) : 32;
-    const maxAllowedRam = isTrialSub ? (subscription.plan?.ramGb || 2) : 128;
-    const maxAllowedStorage = isTrialSub ? (subscription.plan?.storageGb || 120) : 2000;
+    // Specs calculation — STRICTLY enforce paid/trial subscription plan limits so a basic plan cannot deploy oversized VMs
+    const maxAllowedCpu = Math.max(1, Number(subscription.plan?.cpuCores || plan.cpuCores || 2));
+    const maxAllowedRam = Math.max(1, Number(subscription.plan?.ramGb || plan.ramGb || 2));
+    const maxAllowedStorage = Math.max(20, Number(subscription.plan?.storageGb || plan.storageGb || 100));
 
-    const finalCpu = Math.max(1, Math.min(maxAllowedCpu, customCpu ? Number(customCpu) : (subscription.plan?.cpuCores || plan.cpuCores)));
-    const finalRam = Math.max(1, Math.min(maxAllowedRam, customRam ? Number(customRam) : (subscription.plan?.ramGb || plan.ramGb)));
-    const finalStorage = Math.max(10, Math.min(maxAllowedStorage, customStorage ? Number(customStorage) : (subscription.plan?.storageGb || plan.storageGb)));
+    const finalCpu = Math.max(1, Math.min(maxAllowedCpu, customCpu ? Number(customCpu) : maxAllowedCpu));
+    const finalRam = Math.max(1, Math.min(maxAllowedRam, customRam ? Number(customRam) : maxAllowedRam));
+    // Primary OS Root Storage defaults to 100 GB SSD (capped at plan storageGb); secondary block storage is provisioned separately
+    const finalStorage = Math.max(10, Math.min(maxAllowedStorage, customStorage ? Number(customStorage) : Math.min(100, maxAllowedStorage)));
 
     const pricing = calculateCustomPrice(plan, {
       cpuCores: finalCpu,
@@ -773,6 +755,90 @@ export async function deployVM(req, res) {
       }
 
       // =========================================================================
+      // STEP 3B: AUTO-PROVISION & AUTO-MOUNT PLAN SECONDARY BLOCK STORAGE VOLUME
+      // =========================================================================
+      try {
+        let attachedVolRecord = null;
+        if (attachVolumeId) {
+          const existingVol = await prisma.storageVolume.findFirst({
+            where: { volumeId: Number(attachVolumeId), userId, vmId: null },
+          });
+          if (existingVol) {
+            await hypervService.attachVolume({
+              vmName: cleanVmName,
+              vhdxPath: existingVol.vhdxPath,
+            });
+            attachedVolRecord = await prisma.storageVolume.update({
+              where: { volumeId: existingVol.volumeId },
+              data: { vmId: newVm.vmId, status: 'ATTACHED', busInfo: 'SCSI Controller (0:1)' },
+            });
+          }
+        } else {
+          // Automatically provision the plan's included Secondary Block Storage (125 / 250 / 500 / 1000 GB)
+          const secSize = (secondaryStorageGb && Number(secondaryStorageGb) >= 10)
+            ? Number(secondaryStorageGb)
+            : getPlanNasQuota(subscription.planId || plan.planId, finalCpu);
+          const volLabel = `${cleanVmName}-storage-${secSize}gb`;
+          const uniqueStem = `u${userId}-${volLabel}-${Date.now().toString().slice(-4)}`;
+          const hvVol = await hypervService.createVolume({
+            volumeName: uniqueStem,
+            userId,
+            sizeGb: secSize,
+            vmName: cleanVmName,
+          });
+          const volumesRoot = process.env.HYPERV_VOLUMES_ROOT || 'E:\\STORAGE-VOLUMES';
+          const vhdxPath = hvVol?.VhdxPath || `${volumesRoot}\\user_${userId}\\${uniqueStem}.vhdx`;
+          attachedVolRecord = await prisma.storageVolume.create({
+            data: {
+              userId,
+              vmId: newVm.vmId,
+              name: volLabel,
+              sizeGb: secSize,
+              storageType: 'Cloud Block Storage',
+              vhdxPath,
+              status: 'ATTACHED',
+              busInfo: 'SCSI Controller (0:1)',
+              monthlyPrice: 0, // Included in subscription plan; expansions are billed per GB
+            },
+          });
+        }
+
+        // For Linux VMs, asynchronously wait for boot/SSH and auto-format + mount the secondary storage at /data/<volumeName>
+        if (attachedVolRecord && !isWindows) {
+          const targetVmId = newVm.vmId;
+          const targetVolId = attachedVolRecord.volumeId;
+          const targetVolName = attachedVolRecord.name;
+          (async () => {
+            for (let attempt = 1; attempt <= 10; attempt++) {
+              await new Promise((r) => setTimeout(r, 15000)); // wait 15s between boot checks
+              try {
+                const freshVm = await prisma.virtualMachine.findUnique({
+                  where: { vmId: targetVmId },
+                  include: { ipPool: true },
+                });
+                if (!freshVm || freshVm.status === 'TERMINATED') break;
+                const mounted = await autoFormatAndMountOnGuest(freshVm, targetVolName, 'ext4', '/data');
+                if (mounted && mounted.mountPoint) {
+                  const shortUuid = mounted.uuid ? ` • UUID=${mounted.uuid.slice(0, 8)}` : '';
+                  const busInfo = `${mounted.device} -> ${mounted.mountPoint} (${mounted.filesystem}${shortUuid})`;
+                  await prisma.storageVolume.update({
+                    where: { volumeId: targetVolId },
+                    data: { busInfo },
+                  }).catch(() => {});
+                  console.log(`[Deploy VM] Auto-mounted secondary storage '${targetVolName}' on ${cleanVmName} at ${mounted.mountPoint}`);
+                  break;
+                }
+              } catch (mountErr) {
+                console.warn(`[Deploy VM] Auto-mount attempt ${attempt}/10 on ${cleanVmName}:`, mountErr.message);
+              }
+            }
+          })();
+        }
+      } catch (volErr) {
+        console.warn(`[Deploy VM] Non-fatal warning attaching secondary storage volume to ${cleanVmName}:`, volErr.message);
+      }
+
+      // =========================================================================
       // STEP 4: ASYNC NOTIFICATIONS & 1-CLICK APPS
       // =========================================================================
       sendVmProvisionedEmail({
@@ -781,7 +847,7 @@ export async function deployVM(req, res) {
         vmName: cleanVmName,
         ipAddress: ipRecord?.ipAddress || 'Allocated via DHCP',
         username: adminUsername,
-        password: effectiveAdminPassword,
+        password: isWindows ? (effectiveAdminPassword || 'None (Direct Login)') : effectiveAdminPassword,
         os: image?.name || (isWindows ? 'Windows Server 2025' : 'Linux'),
       }).catch((mailErr) => {
         console.warn('[VM Provision Email Warning]:', mailErr.message);
@@ -865,10 +931,29 @@ export async function powerAction(req, res) {
     } catch (hvErr) {
       console.warn(`[Hyper-V Power Notice] ${vm.vmName} ${normAction}:`, hvErr.message);
       const msg = (hvErr.message || '').toLowerCase();
-      // If action is STOP/FORCE_STOP and machine is already off or stopped, treat as success
-      if ((normAction === 'STOP' || normAction === 'FORCE_STOP') && (msg.includes('off') || msg.includes('not running') || msg.includes('stopped'))) {
+      // Never treat host-agent offline / connectivity / permission errors as a successful power state!
+      const isHostError =
+        msg.includes('offline') ||
+        msg.includes('unreachable') ||
+        msg.includes('hyperv_agent') ||
+        msg.includes('econnrefused') ||
+        msg.includes('fetch failed') ||
+        msg.includes('timed out') ||
+        msg.includes('timeout') ||
+        msg.includes('permission denied');
+
+      // Only treat explicit Hyper-V "already in target state" messages as success
+      if (
+        !isHostError &&
+        (normAction === 'STOP' || normAction === 'FORCE_STOP') &&
+        (msg.includes('already off') || msg.includes('turned off') || msg.includes('is off') || msg.includes('not running') || msg.includes('already stopped'))
+      ) {
         powerResult = { Status: 'SUCCESS', State: 'Off' };
-      } else if (normAction === 'START' && (msg.includes('already running') || msg.includes('running'))) {
+      } else if (
+        !isHostError &&
+        normAction === 'START' &&
+        (msg.includes('already running') || msg.includes('is already in the specified state'))
+      ) {
         powerResult = { Status: 'SUCCESS', State: 'Running' };
       } else {
         // Dispatch urgent alert to customer support
@@ -912,6 +997,19 @@ export async function powerAction(req, res) {
         details: `Executed power action ${normAction} on ${vm.vmName}`,
       },
     });
+
+    const actorCtx = extractActorContext(req);
+    logVmEvent({
+      ...actorCtx,
+      vmId,
+      vmName: vm.vmName,
+      category: 'lifecycle',
+      level: 'INFO',
+      action: `POWER_${normAction}`,
+      status: 'SUCCESS',
+      details: { newStatus, message: `Executed power action ${normAction} on ${vm.vmName}` },
+      skipDb: true,
+    }).catch(() => {});
 
     return res.json({
       success: true,
@@ -1018,6 +1116,9 @@ export async function resizeVM(req, res) {
     });
 
     // Update Virtual Machine in DB
+    if (targetStorage > vm.storageGb && req.body.autoExpandFs !== false) {
+      autoExpandPrimaryOsFilesystem(vm).catch(() => {});
+    }
     const updatedVm = await prisma.virtualMachine.update({
       where: { vmId },
       data: {
@@ -1084,6 +1185,19 @@ export async function resizeVM(req, res) {
         details: `Hardware upgraded: ${targetCpu} vCPU, ${targetRam} GB RAM, ${targetStorage} GB SSD. Due today: $${priceInfo.dueToday} (Prorated). New monthly rate: $${priceInfo.newPrice}/mo`,
       },
     });
+
+    const resizeActor = extractActorContext(req);
+    logVmEvent({
+      ...resizeActor,
+      vmId,
+      vmName: vm.vmName,
+      category: 'provisioning',
+      level: 'INFO',
+      action: 'RESIZE_SPECS',
+      status: 'SUCCESS',
+      details: { targetCpu, targetRam, targetStorage, dueToday: priceInfo.dueToday, newMonthlyRate: priceInfo.newPrice },
+      skipDb: true,
+    }).catch(() => {});
 
     // Send Enterprise Email Receipt (asynchronous / non-blocking)
     try {
@@ -1184,6 +1298,12 @@ export async function destroyVM(req, res) {
       data: { vmId: null },
     }).catch(() => {});
 
+    // 5b. Safely preserve & detach any secondary Synology NAS volumes (data stays intact on E:\)
+    await prisma.storageVolume.updateMany({
+      where: { vmId },
+      data: { vmId: null, status: 'AVAILABLE', busInfo: 'Unattached (Available)' },
+    }).catch(() => {});
+
     // 6. Delete the VirtualMachine record from DB
     await prisma.virtualMachine.delete({
       where: { vmId },
@@ -1219,6 +1339,19 @@ export async function destroyVM(req, res) {
         status: 'SUCCESS',
         details: `Permanently destroyed virtual machine ${vm.vmName} and released IP. ${isSubscriptionActive ? 'Active subscription slot preserved for re-deployment.' : ''}`,
       },
+    }).catch(() => {});
+
+    const destroyActor = extractActorContext(req);
+    logVmEvent({
+      ...destroyActor,
+      vmId: null,
+      vmName: vm.vmName,
+      category: 'lifecycle',
+      level: 'WARN',
+      action: 'DESTROY_VM',
+      status: 'SUCCESS',
+      details: { releasedPublicIp: vm.publicIp || null, subscriptionActive: isSubscriptionActive },
+      skipDb: true,
     }).catch(() => {});
 
     return res.json({
@@ -1417,14 +1550,13 @@ export async function getConsoleSession(req, res) {
       ? vm.ipPool[0].ipAddress 
       : null;
 
-    // Always verify live guest IP from Hyper-V agent so DHCP subnet changes after reboot are picked up immediately
-    {
+    // Helper to refresh live guest IP from Hyper-V agent and sync DB
+    const refreshLiveGuestIp = async () => {
       try {
         const live = await hypervService.getStatus(vm.vmName);
         if (live && live.IPAddresses && live.IPAddresses.length > 0) {
           const liveIp = live.IPAddresses.find((ip) => ip && ip !== '127.0.0.1' && !ip.includes(':'));
           if (liveIp) {
-            targetIp = liveIp;
             if (vm.ipPool && vm.ipPool.length > 0) {
               if (vm.ipPool[0].ipAddress !== liveIp) {
                 await prisma.iPPool.update({
@@ -1444,14 +1576,12 @@ export async function getConsoleSession(req, res) {
                 },
               }).catch((err) => console.error('[iPPool create error]:', err.message));
             }
+            return liveIp;
           }
         }
       } catch {}
-    }
-
-    if (!targetIp) {
-      targetIp = '192.168.2.192'; // Fallback to verified local guest IP if momentarily polling
-    }
+      return null;
+    };
 
     const osFamily = (vm.image?.osFamily || '').toLowerCase();
     const imageName = (vm.image?.name || '').toLowerCase();
@@ -1465,6 +1595,19 @@ export async function getConsoleSession(req, res) {
       adminUser === 'user'
     );
 
+    // For Windows (Guacamole RDP), always await the live Hyper-V IP before baking it into guacToken
+    // (Guacamole has no SSH-style IP retry loop). For Linux SSH, use the 0ms fast path if DB has a valid IP.
+    if (isWindows || !targetIp) {
+      const liveIp = await refreshLiveGuestIp();
+      if (liveIp) targetIp = liveIp;
+    } else {
+      refreshLiveGuestIp().catch(() => {});
+    }
+
+    if (!targetIp) {
+      targetIp = '192.168.2.192'; // Fallback to verified local guest IP if momentarily polling
+    }
+
     if (isWindows) {
       const rdpPayload = buildRdpConnectionPayload({
         ip: targetIp,
@@ -1472,6 +1615,7 @@ export async function getConsoleSession(req, res) {
         password: decryptVmPassword(vm.adminPassword) || '',
       });
       const guacToken = generateGuacamoleToken(rdpPayload);
+      const guacShortTicket = registerGuacamoleTicket(guacToken);
 
       await prisma.securityLog.create({
         data: {
@@ -1483,11 +1627,23 @@ export async function getConsoleSession(req, res) {
         },
       }).catch(() => {});
 
+      const rdpActor = extractActorContext(req);
+      logVmEvent({
+        ...rdpActor,
+        vmId,
+        vmName: vm.vmName,
+        category: 'console-sessions',
+        level: 'INFO',
+        action: 'CONSOLE_RDP_OPEN',
+        status: 'SUCCESS',
+        details: { protocol: 'RDP_GUACAMOLE', targetIp, rdpUser: vm.adminUser || 'user' },
+      }).catch(() => {});
+
       return res.json({
         success: true,
         isWindows: true,
-        token: guacToken,
-        ticket: guacToken,
+        token: guacShortTicket,
+        ticket: guacShortTicket,
         vmId,
         vmName: vm.vmName,
         ip: targetIp,
@@ -1496,8 +1652,11 @@ export async function getConsoleSession(req, res) {
       });
     }
 
-    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'access-secret';
-    const ticket = jwt.sign(
+    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+    if (!secret) {
+      return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+    }
+    const jwtTicket = jwt.sign(
       {
         userId,
         effectiveUserId: vm.userId,
@@ -1512,16 +1671,30 @@ export async function getConsoleSession(req, res) {
       secret,
       { expiresIn: '5m' }
     );
+    const ticket = registerConsoleTicket(jwtTicket, 5 * 60 * 1000);
 
     // Record web console access in audit trail
+    const sshActor = extractActorContext(req);
     await prisma.securityLog.create({
       data: {
         userId,
         action: 'WEB_CONSOLE_ACCESS',
-        ipAddress: req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress,
+        ipAddress: sshActor.actorIp,
         result: 'SUCCESS',
         details: `Established SSH Web Console terminal bridge for VM '${vm.vmName}' (${targetIp})`,
       },
+    }).catch(() => {});
+
+    logVmEvent({
+      ...sshActor,
+      vmId,
+      vmName: vm.vmName,
+      category: 'console-sessions',
+      level: 'INFO',
+      action: 'CONSOLE_SSH_TICKET',
+      status: 'SUCCESS',
+      details: { protocol: 'SSH', targetIp, sshUser: vm.adminUser || 'ubuntu' },
+      skipDb: true,
     }).catch(() => {});
 
     return res.json({
@@ -1832,6 +2005,21 @@ export async function rebuildVMInstance(req, res) {
       sshPublicKey: sshPublicKey || '',
     });
 
+    // Re-attach any secondary Synology NAS volumes that belonged to this VM prior to OS rebuild
+    try {
+      const attachedVolumes = await prisma.storageVolume.findMany({
+        where: { vmId },
+      });
+      for (const vol of attachedVolumes) {
+        await hypervService.attachVolume({
+          vmName: vm.vmName,
+          vhdxPath: vol.vhdxPath,
+        });
+      }
+    } catch (reattachErr) {
+      console.warn(`[Rebuild VM] Notice re-attaching secondary volumes for ${vm.vmName}:`, reattachErr.message);
+    }
+
     // Mark completed
     await prisma.virtualMachine.update({
       where: { vmId },
@@ -1956,7 +2144,7 @@ export async function createVMBackup(req, res) {
       data: {
         vmId,
         backupType: 'MANUAL',
-        backupLocation: `ATC Cloud Storage / ${snapName}`,
+        backupLocation: `ATC Cloud Recovery Vault / ${snapName}`,
         backupSizeGb: Number((vm.storageGb * 0.16).toFixed(1)),
         status: 'COMPLETED',
         startedAt: new Date(),
@@ -2198,6 +2386,20 @@ export async function addVMFirewallRule(req, res) {
       },
     }).catch(() => {});
 
+    logVmEvent({
+      userId,
+      vmId,
+      vmName: vm.vmName,
+      category: 'activity',
+      level: 'INFO',
+      action: 'FIREWALL_ADD_RULE',
+      status: 'SUCCESS',
+      actor: req.user?.email || `user:${userId}`,
+      actorIp: extractClientIp(req),
+      details: { rule },
+      skipDb: true,
+    }).catch(() => {});
+
     return res.status(201).json({ success: true, rule });
   } catch (err) {
     console.error('[addVMFirewallRule Error]:', err);
@@ -2233,6 +2435,20 @@ export async function deleteVMFirewallRule(req, res) {
       },
     }).catch(() => {});
 
+    logVmEvent({
+      userId,
+      vmId,
+      vmName: vm.vmName,
+      category: 'activity',
+      level: 'INFO',
+      action: 'FIREWALL_DELETE_RULE',
+      status: 'SUCCESS',
+      actor: req.user?.email || `user:${userId}`,
+      actorIp: extractClientIp(req),
+      details: { ruleId },
+      skipDb: true,
+    }).catch(() => {});
+
     return res.json({ success: true, message: 'Firewall rule removed successfully' });
   } catch (err) {
     console.error('[deleteVMFirewallRule Error]:', err);
@@ -2249,8 +2465,18 @@ export async function deleteVMFirewallRule(req, res) {
 export async function reactivateVMInstance(req, res) {
   try {
     const userId = req.user?.userId;
+    const { paymentIntentId } = req.body || {};
     const vmId = decodeResourceId(req.params.id);
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    // Enforce real Stripe Elements payment — never allow direct uncharged VM reactivation
+    if (!paymentIntentId || !String(paymentIntentId).startsWith('pi_')) {
+      return res.status(402).json({
+        success: false,
+        requiresStripeElements: true,
+        error: 'Real Stripe card payment is required to reactivate this VPS. Please complete payment via Stripe Elements.',
+      });
+    }
 
     const authResult = await getAuthorizedVm(vmId, userId, {
       include: { subscription: true },
@@ -2270,5 +2496,76 @@ export async function reactivateVMInstance(req, res) {
   } catch (err) {
     console.error('[reactivateVMInstance Error]:', err.message);
     return res.status(400).json({ error: err.message });
+  }
+}
+
+/**
+ * 25. GET /api/vms/:id/logs - Customer-Facing Unified VM Audit & Host Log Viewer
+ *     Merges structured host logs from D:\CUSTOMER-VMS\<VMName>\Logs\ with
+ *     control-plane Activity_Logs from the database (strictly RBAC-scoped).
+ */
+export async function getVMLogs(req, res) {
+  try {
+    const userId = req.user?.userId;
+    const vmId = decodeResourceId(req.params.id);
+    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    const authResult = await getAuthorizedVm(vmId, userId, {
+      allowedRoles: ['owner', 'admin', 'devops', 'member', 'viewer'],
+    });
+    if (authResult.error) return res.status(authResult.status || 403).json({ error: authResult.error });
+    const { vm } = authResult;
+
+    const category = String(req.query.category || 'all');
+    const level = String(req.query.level || '');
+    const search = String(req.query.search || '');
+    const limit = Math.min(Math.max(Number(req.query.limit || 100), 1), 500);
+
+    // Fetch per-VM host JSONL logs + database Activity_Logs in parallel
+    const [hostRes, dbLogs] = await Promise.all([
+      hypervService
+        .getVmLogs(vm.vmName, { category, level, search, limit, includeArchived: false })
+        .catch(() => ({ logs: [], total: 0, hostOffline: true })),
+      prisma.activityLog
+        .findMany({
+          where: { vmId: Number(vm.vmId) },
+          orderBy: { createdAt: 'desc' },
+          take: limit,
+          include: { user: { select: { email: true, fullName: true } } },
+        })
+        .catch(() => []),
+    ]);
+
+    const normalizedDbLogs = dbLogs.map((row) => ({
+      timestamp: row.createdAt?.toISOString?.() || new Date().toISOString(),
+      vmName: vm.vmName,
+      category: 'activity',
+      level: row.status === 'FAILED' ? 'ERROR' : 'INFO',
+      action: row.action,
+      status: row.status,
+      source: 'portal-db',
+      actor: row.user?.email || (row.userId ? `user:${row.userId}` : null),
+      details: row.details,
+    }));
+
+    const hostLogs = Array.isArray(hostRes?.logs) ? hostRes.logs : [];
+    const combined =
+      category === 'all' || category === 'activity'
+        ? [...hostLogs, ...normalizedDbLogs]
+        : hostLogs;
+
+    combined.sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
+
+    return res.json({
+      success: true,
+      vmName: vm.vmName,
+      category,
+      hostOnline: !hostRes?.hostOffline,
+      total: combined.length,
+      logs: combined.slice(0, limit),
+    });
+  } catch (err) {
+    console.error('[getVMLogs Error]:', err);
+    return res.status(500).json({ error: 'Failed to retrieve VM logs' });
   }
 }

@@ -103,8 +103,85 @@ export default function PrivacyPolicy() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 font-sans py-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-7xl mx-auto">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 font-sans">
+      <section className="relative overflow-hidden bg-[linear-gradient(160deg,#0a1633_0%,#0d2150_55%,#0b1a3d_100%)] text-white">
+        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,rgba(148,163,184,0.08)_1px,transparent_1px),linear-gradient(to_bottom,rgba(148,163,184,0.08)_1px,transparent_1px)] bg-[size:48px_48px] [mask-image:radial-gradient(ellipse_80%_70%_at_50%_0%,#000_55%,transparent_100%)]" />
+        <div className="pointer-events-none absolute -top-40 left-1/2 h-[500px] w-[900px] -translate-x-1/2 rounded-full bg-[#3f88ca]/30 blur-[120px]" />
+        <div className="pointer-events-none absolute top-1/2 -right-40 h-[420px] w-[420px] rounded-full bg-[#f6d407]/10 blur-[110px]" />
+        <div className="relative z-10 mx-auto max-w-7xl px-4 pt-[55px] pb-[89px] sm:px-6 sm:pt-[89px] lg:px-8">
+        {/* PRIVACY HERO */}
+        <div className="max-w-5xl">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-[34px] mb-[34px]">
+            <div className="flex items-center gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-white/10 text-[#f6d407] ring-1 ring-white/15 flex items-center justify-center flex-shrink-0">
+                <ShieldCheck className="w-7 h-7" />
+              </div>
+              <div>
+                <span className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-blue-300">
+                  Analytical Technical Consulting (ATC) • Enterprise Privacy Architecture
+                </span>
+                <h1 className="mt-2 text-3xl sm:text-5xl font-semibold leading-[1.1] tracking-tight text-white">
+                  {dbPolicy?.title || 'Cloud Privacy Notice'}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-white/5 text-slate-200 border border-white/15 font-mono">
+                Version: {currentDisplayVersion}
+              </span>
+
+              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-[#f6d407] text-[#0b1a3d] border border-[#f6d407]">
+                Effective: {currentDisplayDate}
+              </span>
+
+              {/* Version History Archive Dropdown */}
+              {versionHistory.length > 1 && (
+                <div className="flex items-center gap-1.5 ml-1">
+                  <History className="w-3.5 h-3.5 text-slate-400" />
+                  <select
+                    value={selectedVer}
+                    onChange={(e) => handleSelectVersion(e.target.value)}
+                    disabled={loadingVer}
+                    className="text-xs font-semibold px-3 py-1.5 rounded-full bg-white/5 text-slate-200 border border-white/15 focus:outline-hidden cursor-pointer [&>option]:text-slate-900"
+                  >
+                    <option value="">Live Version ({versionHistory.find(v => v.isCurrent)?.version || 'Current'})</option>
+                    {versionHistory
+                      .filter((v) => !v.isCurrent)
+                      .map((v) => (
+                        <option key={v.id} value={v.version}>
+                          Archive {v.version} ({new Date(v.effectiveAt).toLocaleDateString()})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <p className="max-w-4xl text-sm sm:text-base text-blue-100/75 leading-relaxed">
+            At <strong>Analytical Technical Consulting (ATC)</strong> (&quot;Company&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;), 
+            we operate our enterprise cloud infrastructure under rigorous data privacy, sovereignty, and trust commitments. 
+            This Cloud Privacy Notice delineates how we handle, process, and secure Customer Data and Account Information across our enterprise 
+            virtualization clusters, SSD block storage networks, APIs, and portals in compliance with GDPR, UK GDPR, CCPA/CPRA, and federal U.S. data protection statutes.
+          </p>
+
+          <div className="mt-6 flex flex-wrap gap-3 text-xs">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 text-slate-200 font-semibold border border-white/15">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Customer Data Sovereignty (You Own Your Data)
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 text-slate-200 font-semibold border border-white/15">
+              <Lock className="w-3.5 h-3.5" /> PCI-DSS Level 1 Tokenized Billing
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 text-slate-200 font-semibold border border-white/15">
+              <Database className="w-3.5 h-3.5" /> NIST SP 800-88 Cryptographic Sanitization
+            </span>
+          </div>
+        </div>
+        </div>
+      </section>
+
+      <div className="relative z-10 mx-auto -mt-[55px] max-w-7xl px-4 pb-[55px] sm:px-6 sm:pb-[89px] lg:px-8">
         
         {/* ARCHIVE NOTICE BANNER (IF VIEWING HISTORICAL VERSION) */}
         {dbPolicy && !dbPolicy.isCurrent && (
@@ -131,75 +208,6 @@ export default function PrivacyPolicy() {
           </div>
         )}
 
-        {/* PRIVACY HERO */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 sm:p-12 shadow-sm mb-10">
-          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6 mb-6">
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-600/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0">
-                <ShieldCheck className="w-7 h-7" />
-              </div>
-              <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                  Analytical Technical Consulting (ATC) • Enterprise Privacy Architecture
-                </span>
-                <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white font-poppins">
-                  {dbPolicy?.title || 'Cloud Privacy Notice'}
-                </h1>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-mono">
-                Version: {currentDisplayVersion}
-              </span>
-
-              <span className="text-xs font-bold px-3.5 py-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                Effective: {currentDisplayDate}
-              </span>
-
-              {/* Version History Archive Dropdown */}
-              {versionHistory.length > 1 && (
-                <div className="flex items-center gap-1.5 ml-1">
-                  <History className="w-3.5 h-3.5 text-slate-400" />
-                  <select
-                    value={selectedVer}
-                    onChange={(e) => handleSelectVersion(e.target.value)}
-                    disabled={loadingVer}
-                    className="text-xs font-semibold px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 focus:outline-hidden cursor-pointer"
-                  >
-                    <option value="">Live Version ({versionHistory.find(v => v.isCurrent)?.version || 'Current'})</option>
-                    {versionHistory
-                      .filter((v) => !v.isCurrent)
-                      .map((v) => (
-                        <option key={v.id} value={v.version}>
-                          Archive {v.version} ({new Date(v.effectiveAt).toLocaleDateString()})
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 leading-relaxed">
-            At <strong>Analytical Technical Consulting (ATC)</strong> (&quot;Company&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;), 
-            we operate our enterprise cloud infrastructure under rigorous data privacy, sovereignty, and trust commitments. 
-            This Cloud Privacy Notice delineates how we handle, process, and secure Customer Data and Account Information across our enterprise 
-            virtualization clusters, SSD block storage networks, APIs, and portals in compliance with GDPR, UK GDPR, CCPA/CPRA, and federal U.S. data protection statutes.
-          </p>
-
-          <div className="mt-6 flex flex-wrap gap-3 text-xs">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 font-bold border border-emerald-200 dark:border-emerald-800">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Customer Data Sovereignty (You Own Your Data)
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400 font-bold border border-blue-200 dark:border-blue-800">
-              <Lock className="w-3.5 h-3.5" /> PCI-DSS Level 1 Tokenized Billing
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold border border-slate-200 dark:border-slate-700">
-              <Database className="w-3.5 h-3.5" /> NIST SP 800-88 Cryptographic Sanitization
-            </span>
-          </div>
-        </div>
 
         {/* POLICY CONTENT RENDERING (DYNAMIC FROM DB OR STATIC FALLBACK) */}
         {dbPolicy?.content ? (

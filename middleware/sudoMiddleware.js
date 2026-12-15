@@ -23,10 +23,28 @@ export const requireSudoMode = (req, res, next) => {
     });
   }
 
-  const secret = process.env.JWT_SECRET || 'sudo_secret_fallback';
+  // SECURITY: dedicated sudo secret (falls back to JWT_SECRET); never a hardcoded fallback.
+  const secret = process.env.JWT_SUDO_SECRET || process.env.JWT_SECRET;
+  if (!secret) {
+    return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+  }
+
+  // SECURITY: an impersonation (ghost-mode) session can never obtain or use SUDO privileges.
+  if (req.user?.isImpersonated === true) {
+    return res.status(403).json({
+      error: 'This action is not available during an impersonation session.',
+      code: 'IMPERSONATION_FORBIDDEN',
+    });
+  }
+
   try {
     const decoded = jwt.verify(sudoToken, secret);
-    if (!decoded.sudo || (req.user && decoded.userId !== req.user.userId)) {
+    if (
+      decoded.typ !== 'sudo' ||
+      decoded.sudo !== true ||
+      !req.user ||
+      Number(decoded.userId) !== Number(req.user.userId)
+    ) {
       return res.status(403).json({
         sudoRequired: true,
         error: 'Privileged session expired or unauthorized for this user. Please re-authenticate.',

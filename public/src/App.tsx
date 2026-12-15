@@ -1,5 +1,5 @@
 import React, { useEffect, useState, Suspense, lazy } from 'react';
-import { BrowserRouter as Router, Routes, Route, Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import atcLogo from './assets/ATC_Logo.png';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
@@ -22,11 +22,12 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const AddtoCart = lazy(() => import('./pages/AddtoCart'));
 const Checkout = lazy(() => import('./pages/Checkout'));
 const AuthCallback = lazy(() => import('./pages/AuthCallback'));
-const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const Support = lazy(() => import('./pages/Support'));
 const TermsOfService = lazy(() => import('./pages/TermsOfService'));
 const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
 const RefundPolicy = lazy(() => import('./pages/RefundPolicy'));
 const StandaloneDesktop = lazy(() => import('./pages/StandaloneDesktop'));
+const StandaloneConsole = lazy(() => import('./pages/StandaloneConsole'));
 const AcceptInvite = lazy(() => import('./pages/AcceptInvite'));
 
 // Lightweight, seamless route suspense fallback
@@ -55,9 +56,9 @@ function AppContent() {
   const { isAuthenticated, user, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   
-  // Hide Navbar/Footer on Auth pages, Callback route, and Standalone Desktop window
+  // Hide Navbar/Footer on Auth pages, Callback route, Standalone Desktop, and Standalone Console windows
   const isAuthPage = ['/login', '/signup', '/forgot-password', '/auth/callback'].includes(location.pathname);
-  const isDesktopPage = location.pathname.startsWith('/desktop');
+  const isDesktopPage = location.pathname.startsWith('/desktop') || location.pathname.startsWith('/console');
 
   // Check if user is actively logged in
   const isLoggedIn = Boolean(isAuthenticated && user);
@@ -93,19 +94,13 @@ function AppContent() {
               <Link to="/about" className="hover:text-blue-600 transition-colors">About Us</Link>
               <Link to="/services" className="hover:text-blue-600 transition-colors">Services</Link>
               <Link to="/pricing" className="hover:text-blue-600 transition-colors">Pricing</Link>
+              <Link to="/support" className="hover:text-blue-600 transition-colors">Support</Link>
               <Link to="/contact" className="hover:text-blue-600 transition-colors">Contact</Link>
 
               {/* Render Dashboard ONLY when signed in */}
               {isLoggedIn && (
                 <Link to="/dashboard" className="hover:text-blue-600 transition-colors">
                   Dashboard
-                </Link>
-              )}
-
-              {/* Render Admin Console if user is Admin */}
-              {isLoggedIn && (user?.role?.toLowerCase() === 'admin' || user?.roles?.some(r => r.toLowerCase() === 'admin')) && (
-                <Link to="/admin" className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 font-bold text-xs hover:bg-rose-100 transition-all border border-rose-200 dark:border-rose-900">
-                  Admin Console
                 </Link>
               )}
             </div>
@@ -155,12 +150,10 @@ function AppContent() {
                 <Link to="/about" className="py-1.5 hover:text-blue-600">About Us</Link>
                 <Link to="/services" className="py-1.5 hover:text-blue-600">Services</Link>
                 <Link to="/pricing" className="py-1.5 hover:text-blue-600">Pricing</Link>
+                <Link to="/support" className="py-1.5 hover:text-blue-600">Support</Link>
                 <Link to="/contact" className="py-1.5 hover:text-blue-600">Contact</Link>
                 {isLoggedIn && (
                   <Link to="/dashboard" className="py-1.5 text-blue-600 font-bold">Dashboard</Link>
-                )}
-                {isLoggedIn && (user?.role?.toLowerCase() === 'admin' || user?.roles?.some(r => r.toLowerCase() === 'admin')) && (
-                  <Link to="/admin" className="py-1.5 text-rose-600 font-bold">Admin Console</Link>
                 )}
               </div>
               <div className="pt-3 border-t border-slate-100 flex flex-col gap-2">
@@ -201,6 +194,7 @@ function AppContent() {
             <Route path="/about" element={<AboutUs />} />
             <Route path="/services" element={<Services />} />
             <Route path="/pricing" element={<Pricing />} />
+            <Route path="/support" element={<Support />} />
             <Route path="/contact" element={<ContactUs />} />
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<Signup />} />
@@ -211,7 +205,9 @@ function AppContent() {
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/configure" element={<AddtoCart />} />
             <Route path="/checkout" element={<Checkout />} />
-            <Route path="/terms" element={<TermsOfService />} />
+            <Route path="/Terms&Conditions" element={<TermsOfService />} />
+            <Route path="/terms" element={<Navigate to="/Terms&Conditions" replace />} />
+            <Route path="/terms-of-service" element={<Navigate to="/Terms&Conditions" replace />} />
             <Route path="/privacy" element={<PrivacyPolicy />} />
             <Route path="/refund-policy" element={<RefundPolicy />} />
 
@@ -235,12 +231,20 @@ function AppContent() {
               }
             />
 
-            {/* SECURE ADMIN ROUTE (Protected by Role Guard) */}
+            {/* STANDALONE WEB TERMINAL POP-OUT WINDOW */}
             <Route
-              path="/admin"
+              path="/console/:vmId"
               element={
-                <ProtectedRoute requiredRole="admin">
-                  <AdminDashboard />
+                <ProtectedRoute>
+                  <StandaloneConsole />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/console/site/:siteId"
+              element={
+                <ProtectedRoute>
+                  <StandaloneConsole />
                 </ProtectedRoute>
               }
             />

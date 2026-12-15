@@ -22,11 +22,14 @@ import authRoutes from './routes/authRoutes.js';
 import contactRoutes from './routes/contact.js';
 import pricingRoutes from './routes/pricing.js';
 import vmRoutes from './routes/vmRoutes.js';
+import volumeRoutes from './routes/volumeRoutes.js';
 import sshKeyRoutes from './routes/sshKeyRoutes.js';
 import securityRoutes from './routes/securityRoutes.js';
 import billingRoutes from './routes/billingRoutes.js';
+import billingLifecycleRoutes from './routes/billingLifecycleRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import supportRoutes from './routes/supportRoutes.js';
 import ticketRoutes from './routes/ticketRoutes.js';
 import appStoreRoutes from './routes/appStoreRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
@@ -34,11 +37,15 @@ import geoRoutes from './routes/geoRoutes.js';
 import siteRoutes from './routes/siteRoutes.js';
 import policyRoutes from './routes/policyRoutes.js';
 import companyRoutes from './routes/companyRoutes.js';
-import { setupTerminalWebSocket } from './services/terminalService.js';
+import { setupTerminalWebSocket, setupTerminalHttpFallback } from './services/terminalService.js';
 import { setupGuacamoleWebSocket } from './services/guacamoleService.js';
 import { startTicketAutomationWorker } from './services/ticketAutomationService.js';
 import { startTrialAutomationWorker } from './services/trialService.js';
 import { startBillingRetentionWorker } from './services/billingRetentionService.js';
+import { startAutomatedBillingLifecycleWorker } from './services/billingLifecycleScheduler.js';
+import { startLogDiskGuardMonitor } from './services/auditLogService.js';
+import httpSecurityLogger from './middleware/httpSecurityLogger.js';
+import { adminHostGuard, supportHostGuard } from './middleware/adminHostGuard.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -65,6 +72,14 @@ const allowedOrigins = [
   'https://atechconsult.com',
   'http://www.atechconsult.com',
   'http://atechconsult.com',
+  'https://admin.atechconsult.com',
+  'http://admin.atechconsult.com',
+  process.env.ADMIN_URL,
+  'http://localhost:5175',
+  'https://support.atechconsult.com',
+  'http://support.atechconsult.com',
+  process.env.SUPPORT_URL,
+  'http://localhost:5176',
   process.env.FRONTEND_URL,
   process.env.CLIENT_URL,
   'http://localhost:5174',
@@ -113,6 +128,7 @@ app.use(
   })
 );
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(httpSecurityLogger);
 // Static uploads directory serving (Avatars, Organization Logos)
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -120,8 +136,17 @@ const uploadsDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
-app.use('/uploads', express.static(uploadsDir, { maxAge: '7d' }));
-app.use('/api/uploads', express.static(uploadsDir, { maxAge: '7d' }));
+// SECURITY: uploaded files are inert. nosniff stops MIME confusion and `sandbox` CSP
+// prevents any uploaded content (e.g. a legacy SVG) from running script in our origin.
+const uploadsStaticOptions = {
+  maxAge: '7d',
+  setHeaders: (res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox");
+  },
+};
+app.use('/uploads', express.static(uploadsDir, uploadsStaticOptions));
+app.use('/api/uploads', express.static(uploadsDir, uploadsStaticOptions));
 
 
 // 4. Rate Limiting Configurations
@@ -170,12 +195,15 @@ app.use('/api/user', userRoutes); // Alias for compatibility
 app.use('/api/contact', contactRoutes);
 app.use('/api/pricing', pricingRoutes);
 app.use('/api/vms', vmRoutes);
+app.use('/api/volumes', volumeRoutes);
 app.use('/api/ssh-keys', sshKeyRoutes);
 app.use('/api/security', securityRoutes);
 app.use('/api/logs', securityRoutes); // Alias for convenience
+app.use('/api/billing/lifecycle', billingLifecycleRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/notifications', notificationRoutes);
-app.use('/api/admin', adminRoutes);
+app.use('/api/admin', adminHostGuard, adminRoutes);
+app.use('/api/support', supportHostGuard, supportRoutes);
 app.use('/api/tickets', ticketRoutes);
 app.use('/api/apps', appStoreRoutes);
 app.use('/api/payments', paymentRoutes);
@@ -183,6 +211,7 @@ app.use('/api/geo', geoRoutes);
 app.use('/api/sites', siteRoutes);
 app.use('/api/policies', policyRoutes);
 app.use('/api/company', companyRoutes);
+setupTerminalHttpFallback(app);
 
 // Public announcements route for website navbar ticker (Cached for 5 minutes)
 app.get('/api/announcements', async (req, res) => {
@@ -249,10 +278,13 @@ setupTerminalWebSocket(server);
 // Attach in-browser Windows Remote Desktop (Guacamole) WebSocket server
 setupGuacamoleWebSocket(server);
 
-server.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT}`);
+const BIND_HOST = process.env.BIND_HOST || (process.env.NODE_ENV === 'production' ? '127.0.0.1' : '0.0.0.0');
+server.listen(PORT, BIND_HOST, () => {
+  console.log(`Server listening on ${BIND_HOST}:${PORT}`);
   console.log(`Web Terminal WebSocket server attached to /ws/terminal`);
   startTicketAutomationWorker();
   startTrialAutomationWorker();
   startBillingRetentionWorker();
+  startAutomatedBillingLifecycleWorker();
+  startLogDiskGuardMonitor();
 });

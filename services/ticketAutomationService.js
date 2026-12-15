@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma.js';
 import { transporterSupport, escapeHtml } from './emailService.js';
+import { renderEmailLayout, emailDetailBox } from './emailLayout.js';
 
 // ==============================================================================
 // Service: ticketAutomationService.js
@@ -111,18 +112,20 @@ export async function runTicketAutomationCycle() {
           from: `"ATC Customer Support" <${SUPPORT_EMAIL}>`,
           to: user.email,
           subject: `[Closed - Timeout] Ticket #${t.id}: ${t.subject}`,
-          html: `
-            <div style="font-family:sans-serif;color:#1e293b;padding:24px;max-width:600px;margin:auto;">
-              <h2 style="color:#0f172a;margin-top:0;">Support Ticket #${t.id} Closed (Inactivity Timeout)</h2>
-              <p>Hi ${escapeHtml(user.fullName || 'Customer')},</p>
+          html: renderEmailLayout({
+            title: `Support Ticket #${t.id} Closed (Inactivity Timeout)`,
+            subtitle: 'This ticket was closed automatically after a period of inactivity.',
+            categoryBadge: 'Support',
+            contentHtml: `
+              <p style="margin-top:0;">Hi ${escapeHtml(user.fullName || 'Customer')},</p>
               <p>Because we have not received a reply within 10 days, this ticket has been automatically closed.</p>
-              <p style="background:#f8fafc;padding:14px;border-radius:8px;border:1px solid #e2e8f0;font-size:14px;">
-                <strong>Subject:</strong> ${escapeHtml(t.subject)}
-              </p>
-              <p style="font-size:13px;color:#64748b;">If you still need assistance, you can submit a follow-up response directly from your customer portal and a linked follow-up ticket will be automatically created.</p>
-              <a href="${APP_URL}/dashboard?tab=support" style="background:#2563eb;color:#fff;padding:10px 22px;border-radius:8px;text-decoration:none;display:inline-block;margin-top:14px;">Visit Ticket Center</a>
-            </div>
-          `,
+              ${emailDetailBox(`<strong>Subject:</strong> ${escapeHtml(t.subject)}`)}
+              <p style="font-size:13px;color:#64748b;margin-bottom:0;">If you still need assistance, you can submit a follow-up response directly from your customer portal and a linked follow-up ticket will be automatically created.</p>
+            `,
+            ctaText: 'Visit Ticket Center',
+            ctaUrl: `${APP_URL}/dashboard?tab=support`,
+            footerNote: 'ATC Customer Support &middot; Automated ticket update',
+          }),
         }).catch((e) => console.warn('[Auto-close mail error]:', e.message));
 
         console.log(`[Automation] Ticket #${t.id} auto-closed due to timeout.`);
@@ -142,19 +145,21 @@ export async function runTicketAutomationCycle() {
           from: `"ATC Customer Support" <${SUPPORT_EMAIL}>`,
           to: user.email,
           subject: `[Friendly Check-in] Following up on Ticket #${t.id}: ${t.subject}`,
-          html: `
-            <div style="font-family:sans-serif;color:#1e293b;padding:24px;max-width:600px;margin:auto;">
-              <h2 style="color:#2563eb;margin-top:0;">Just Checking In: Ticket #${t.id}</h2>
-              <p>Hi ${escapeHtml(user.fullName || 'Customer')},</p>
+          html: renderEmailLayout({
+            title: `Just Checking In: Ticket #${t.id}`,
+            subtitle: 'A quick follow-up from the ATC support team.',
+            categoryBadge: 'Support',
+            contentHtml: `
+              <p style="margin-top:0;">Hi ${escapeHtml(user.fullName || 'Customer')},</p>
               <p>We wanted to gently follow up on your ticket <strong>#${t.id}</strong> to ensure everything is running smoothly for you.</p>
               <p>If you still need assistance, please feel free to reply at your earliest convenience. If everything is already working as expected, no action is needed — this ticket will gracefully close in 48 hours to keep your queue organized.</p>
-              <p style="background:#f8fafc;border-left:4px solid #3b82f6;padding:14px;border-radius:4px;color:#1e293b;font-size:14px;">
-                <strong>Subject:</strong> ${escapeHtml(t.subject)}
-              </p>
-              <a href="${APP_URL}/dashboard?tab=support&ticketId=${t.id}" style="background:#2563eb;color:#fff;padding:10px 22px;border-radius:8px;text-decoration:none;display:inline-block;margin-top:14px;">View Ticket & Reply</a>
-              <p style="font-size:12px;color:#64748b;margin-top:18px;">We are always here to help whenever you need us!</p>
-            </div>
-          `,
+              ${emailDetailBox(`<strong>Subject:</strong> ${escapeHtml(t.subject)}`)}
+              <p style="font-size:13px;color:#64748b;margin-bottom:0;">We are always here to help whenever you need us!</p>
+            `,
+            ctaText: 'View Ticket & Reply',
+            ctaUrl: `${APP_URL}/dashboard?tab=support&ticketId=${t.id}`,
+            footerNote: 'ATC Customer Support &middot; Automated ticket update',
+          }),
         }).catch((e) => console.warn('[Day 9 mail error]:', e.message));
 
         console.log(`[Automation] Ticket #${t.id} sent Day 9 gentle check-in.`);
@@ -174,18 +179,20 @@ export async function runTicketAutomationCycle() {
           from: `"ATC Customer Support" <${SUPPORT_EMAIL}>`,
           to: user.email,
           subject: `[Gentle Reminder] Update on Ticket #${t.id}: ${t.subject}`,
-          html: `
-            <div style="font-family:sans-serif;color:#1e293b;padding:24px;max-width:600px;margin:auto;">
-              <h2 style="color:#2563eb;margin-top:0;">Gentle Follow-up: Ticket #${t.id}</h2>
-              <p>Hi ${escapeHtml(user.fullName || 'Customer')},</p>
+          html: renderEmailLayout({
+            title: `Gentle Follow-up: Ticket #${t.id}`,
+            subtitle: 'Checking how our last recommendations worked for you.',
+            categoryBadge: 'Support',
+            contentHtml: `
+              <p style="margin-top:0;">Hi ${escapeHtml(user.fullName || 'Customer')},</p>
               <p>We hope you are having a great week! Our support team is following up on your request regarding <strong>#${t.id}</strong> to see if you had a chance to test our previous recommendations.</p>
               <p>Please let us know if you need any additional help or have questions — we are happy to assist further.</p>
-              <p style="background:#f8fafc;border-left:4px solid #3b82f6;padding:14px;border-radius:4px;color:#1e293b;font-size:14px;">
-                <strong>Subject:</strong> ${escapeHtml(t.subject)}
-              </p>
-              <a href="${APP_URL}/dashboard?tab=support&ticketId=${t.id}" style="background:#2563eb;color:#fff;padding:10px 22px;border-radius:8px;text-decoration:none;display:inline-block;margin-top:14px;">View Ticket & Reply</a>
-            </div>
-          `,
+              ${emailDetailBox(`<strong>Subject:</strong> ${escapeHtml(t.subject)}`)}
+            `,
+            ctaText: 'View Ticket & Reply',
+            ctaUrl: `${APP_URL}/dashboard?tab=support&ticketId=${t.id}`,
+            footerNote: 'ATC Customer Support &middot; Automated ticket update',
+          }),
         }).catch((e) => console.warn('[Day 6 mail error]:', e.message));
 
         console.log(`[Automation] Ticket #${t.id} sent Day 6 gentle follow-up.`);
@@ -205,17 +212,19 @@ export async function runTicketAutomationCycle() {
           from: `"ATC Customer Support" <${SUPPORT_EMAIL}>`,
           to: user.email,
           subject: `[Friendly Reminder] Update on Ticket #${t.id}: ${t.subject}`,
-          html: `
-            <div style="font-family:sans-serif;color:#1e293b;padding:24px;max-width:600px;margin:auto;">
-              <h2 style="color:#2563eb;margin-top:0;">Friendly Reminder: Ticket #${t.id}</h2>
-              <p>Hi ${escapeHtml(user.fullName || 'Customer')},</p>
+          html: renderEmailLayout({
+            title: `Friendly Reminder: Ticket #${t.id}`,
+            subtitle: 'Our team has replied and is waiting to hear back from you.',
+            categoryBadge: 'Support',
+            contentHtml: `
+              <p style="margin-top:0;">Hi ${escapeHtml(user.fullName || 'Customer')},</p>
               <p>Our team previously provided a response on ticket <strong>#${t.id}</strong>. Please let us know if our guidance resolved your issue or if you need additional help.</p>
-              <p style="background:#f8fafc;padding:14px;border-radius:8px;border:1px solid #e2e8f0;font-size:14px;">
-                <strong>Subject:</strong> ${escapeHtml(t.subject)}
-              </p>
-              <a href="${APP_URL}/dashboard?tab=support&ticketId=${t.id}" style="background:#2563eb;color:#fff;padding:10px 22px;border-radius:8px;text-decoration:none;display:inline-block;margin-top:14px;">Open Ticket Thread</a>
-            </div>
-          `,
+              ${emailDetailBox(`<strong>Subject:</strong> ${escapeHtml(t.subject)}`)}
+            `,
+            ctaText: 'Open Ticket Thread',
+            ctaUrl: `${APP_URL}/dashboard?tab=support&ticketId=${t.id}`,
+            footerNote: 'ATC Customer Support &middot; Automated ticket update',
+          }),
         }).catch((e) => console.warn('[Day 3 mail error]:', e.message));
 
         console.log(`[Automation] Ticket #${t.id} sent Day 3 reminder.`);

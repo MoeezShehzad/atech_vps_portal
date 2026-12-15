@@ -11,11 +11,17 @@
 
 import prisma from '../lib/prisma.js';
 import hypervService from './hypervService.js';
-import { processTestCardCharge } from './stripeService.js';
+import {
+  chargeSavedPaymentMethod,
+  decodeStripePaymentMethodRef,
+  isStripeLiveMode,
+  processTestCardCharge,
+} from './stripeService.js';
 import {
   sendBillingSuspendedEmail,
   sendRetentionWarningEmail,
   sendReactivationSuccessEmail,
+  sendFinalTerminationEmail,
 } from './emailService.js';
 
 export const RETENTION_PERIOD_DAYS = 90;
@@ -179,30 +185,30 @@ export async function reactivateSubscription(subscriptionId, userId = null, { pa
   const defaultCard = sub.user?.paymentMethods?.[0];
   let txnId = `txn_reactivate_${Date.now()}_${sub.subscriptionId}`;
 
-  // Process payment charge
-  if (defaultCard) {
-    try {
-      const stripeRes = await processTestCardCharge({
-        amount: chargeAmount,
-        currency: 'usd',
-        cardBrand: defaultCard.cardBrand,
-        last4: defaultCard.last4,
-        expMonth: defaultCard.expMonth,
-        expYear: defaultCard.expYear,
-        customerEmail: sub.user.email,
-        customerName: sub.user.fullName,
-        metadata: {
-          userId: String(sub.userId),
-          subscriptionId: String(sub.subscriptionId),
-          type: 'ONE_CLICK_REACTIVATION',
-        },
-      });
-      if (stripeRes && stripeRes.transactionId) {
-        txnId = stripeRes.transactionId;
-      }
-    } catch (chargeErr) {
-      console.warn('[Reactivation Card Charge Notice, internal ledger fallback]:', chargeErr.message);
-    }
+  // Process REAL Stripe payment charge only (never swallow decline or use dummy fallback)
+  if (!defaultCard) {
+    throw new Error('STRIPE_CARD_REQUIRED: Please enter a valid card via Stripe to reactivate this subscription.');
+  }
+  const stripeRef = decodeStripePaymentMethodRef(defaultCard.encryptedCardNumber);
+  if (!stripeRef || !stripeRef.stripePaymentMethodId || !stripeRef.stripeCustomerId) {
+    throw new Error('STRIPE_CARD_REQUIRED: Saved card does not have a live Stripe PaymentMethod token. Please enter your card via Stripe.');
+  }
+  const stripeRes = await chargeSavedPaymentMethod({
+    amount: chargeAmount,
+    currency: 'usd',
+    customerId: stripeRef.stripeCustomerId,
+    paymentMethodId: stripeRef.stripePaymentMethodId,
+    customerEmail: sub.user.email,
+    customerName: sub.user.fullName,
+    offSession: true,
+    metadata: {
+      userId: String(sub.userId),
+      subscriptionId: String(sub.subscriptionId),
+      type: 'ONE_CLICK_REACTIVATION',
+    },
+  });
+  if (stripeRes && stripeRes.transactionId) {
+    txnId = stripeRes.transactionId;
   }
 
   // 1. Settle or Create Official Paid Invoice
@@ -435,6 +441,18 @@ export async function checkBillingRetentionLifecycle() {
               details: `90-day data preservation period expired for subscription #${sub.subscriptionId}. Associated resources permanently decommissioned per cloud data retention policy.`,
             },
           }).catch(() => {});
+
+          // Dispatch Final Day-90 Decommission & Data Erasure Notice Email
+          if (sub.user?.email) {
+            const primaryVm = sub.virtualMachines?.[0];
+            sendFinalTerminationEmail({
+              email: sub.user.email,
+              fullName: sub.user.fullName,
+              vmName: primaryVm ? primaryVm.vmName : sub.plan?.name,
+              planName: sub.plan?.name || 'Cloud VPS',
+              retentionDays: RETENTION_PERIOD_DAYS,
+            }).catch((mailErr) => console.warn('[Final Termination Email Warning]:', mailErr.message));
+          }
         } catch (decommErr) {
           console.error(`[Decommissioning Error] Sub #${sub.subscriptionId}:`, decommErr.message);
         }

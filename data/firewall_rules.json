@@ -1,1 +1,458 @@
-{}
+{
+  "11": [
+    {
+      "id": "rule_ssh_11",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-11-18T19:50:20.113Z"
+    },
+    {
+      "id": "rule_http_11",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-11-18T19:50:20.113Z"
+    },
+    {
+      "id": "rule_https_11",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-11-18T19:50:20.113Z"
+    },
+    {
+      "id": "rule_icmp_11",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-11-18T19:50:20.113Z"
+    },
+    {
+      "id": "rule_egress_all_11",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-11-18T19:50:20.113Z"
+    }
+  ],
+  "12": [
+    {
+      "id": "rule_ssh_12",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-11-19T18:42:15.998Z"
+    },
+    {
+      "id": "rule_http_12",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-11-19T18:42:15.998Z"
+    },
+    {
+      "id": "rule_https_12",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-11-19T18:42:15.998Z"
+    },
+    {
+      "id": "rule_icmp_12",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-11-19T18:42:15.998Z"
+    },
+    {
+      "id": "rule_egress_all_12",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-11-19T18:42:15.998Z"
+    }
+  ],
+  "13": [
+    {
+      "id": "rule_ssh_13",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-11-20T09:38:33.325Z"
+    },
+    {
+      "id": "rule_http_13",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-11-20T09:38:33.325Z"
+    },
+    {
+      "id": "rule_https_13",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-11-20T09:38:33.325Z"
+    },
+    {
+      "id": "rule_icmp_13",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-11-20T09:38:33.325Z"
+    },
+    {
+      "id": "rule_egress_all_13",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-11-20T09:38:33.325Z"
+    }
+  ],
+  "15": [
+    {
+      "id": "rule_ssh_15",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-12-02T17:24:05.305Z"
+    },
+    {
+      "id": "rule_http_15",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-12-02T17:24:05.305Z"
+    },
+    {
+      "id": "rule_https_15",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-12-02T17:24:05.305Z"
+    },
+    {
+      "id": "rule_icmp_15",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-12-02T17:24:05.305Z"
+    },
+    {
+      "id": "rule_egress_all_15",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-12-02T17:24:05.305Z"
+    }
+  ],
+  "37": [
+    {
+      "id": "rule_ssh_37",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-10-22T17:40:16.149Z"
+    },
+    {
+      "id": "rule_http_37",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-10-22T17:40:16.149Z"
+    },
+    {
+      "id": "rule_https_37",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-10-22T17:40:16.149Z"
+    },
+    {
+      "id": "rule_icmp_37",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-10-22T17:40:16.149Z"
+    },
+    {
+      "id": "rule_egress_all_37",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-10-22T17:40:16.149Z"
+    }
+  ],
+  "43": [
+    {
+      "id": "rule_ssh_43",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-10-22T20:44:37.507Z"
+    },
+    {
+      "id": "rule_http_43",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-10-22T20:44:37.507Z"
+    },
+    {
+      "id": "rule_https_43",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-10-22T20:44:37.507Z"
+    },
+    {
+      "id": "rule_icmp_43",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-10-22T20:44:37.508Z"
+    },
+    {
+      "id": "rule_egress_all_43",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-10-22T20:44:37.508Z"
+    }
+  ],
+  "44": [
+    {
+      "id": "rule_ssh_44",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-10-22T21:13:20.269Z"
+    },
+    {
+      "id": "rule_http_44",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-10-22T21:13:20.269Z"
+    },
+    {
+      "id": "rule_https_44",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-10-22T21:13:20.269Z"
+    },
+    {
+      "id": "rule_icmp_44",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-10-22T21:13:20.269Z"
+    },
+    {
+      "id": "rule_egress_all_44",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-10-22T21:13:20.269Z"
+    }
+  ],
+  "45": [
+    {
+      "id": "rule_ssh_45",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "22",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default SSH Management Port",
+      "isSystem": true,
+      "createdAt": "2026-10-23T01:26:22.004Z"
+    },
+    {
+      "id": "rule_http_45",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "80",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Standard Web Traffic (HTTP)",
+      "isSystem": true,
+      "createdAt": "2026-10-23T01:26:22.004Z"
+    },
+    {
+      "id": "rule_https_45",
+      "direction": "INBOUND",
+      "protocol": "TCP",
+      "port": "443",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Secure Web Traffic (HTTPS / SSL)",
+      "isSystem": true,
+      "createdAt": "2026-10-23T01:26:22.004Z"
+    },
+    {
+      "id": "rule_icmp_45",
+      "direction": "INBOUND",
+      "protocol": "ICMP",
+      "port": "Echo Reply",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "ICMP Ping Diagnostics",
+      "isSystem": true,
+      "createdAt": "2026-10-23T01:26:22.004Z"
+    },
+    {
+      "id": "rule_egress_all_45",
+      "direction": "OUTBOUND",
+      "protocol": "ALL",
+      "port": "All Ports",
+      "cidr": "0.0.0.0/0",
+      "action": "ALLOW",
+      "description": "Default Outbound Internet Gateway Access",
+      "isSystem": true,
+      "createdAt": "2026-10-23T01:26:22.004Z"
+    }
+  ]
+}

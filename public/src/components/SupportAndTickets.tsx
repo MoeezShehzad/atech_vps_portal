@@ -163,27 +163,46 @@ export default function SupportAndTickets() {
 
 
 
-  // Polling for active ticket thread updates in real-time every 4s
+  // Immediately sync active ticket on click + poll every 4s and keep tickets list in sync
   useEffect(() => {
-    if (!activeTicket) return;
-    const interval = setInterval(async () => {
+    if (!activeTicket?.id) return;
+    let cancelled = false;
+    const ticketId = activeTicket.id;
+
+    const syncActiveTicket = async () => {
       try {
-        const res = await apiCall(`/tickets/${activeTicket.id}`);
-        if (res && res.success && res.ticket) {
-          const fresh = res.ticket;
-          setActiveTicket((prev) => {
-            if (!prev || prev.id !== fresh.id) return prev;
-            const prevLen = prev.chatHistory?.length || 0;
+        const res = await apiCall(`/tickets/${ticketId}`);
+        if (cancelled || !res || !res.success || !res.ticket) return;
+        const fresh = res.ticket;
+        setActiveTicket((prev) => {
+          if (!prev || prev.id !== fresh.id) return prev;
+          const prevLen = prev.chatHistory?.length || 0;
+          const freshLen = fresh.chatHistory?.length || 0;
+          if (prevLen !== freshLen || prev.status !== fresh.status || prev.response !== fresh.response) {
+            return fresh;
+          }
+          return prev;
+        });
+        setTickets((prev) =>
+          prev.map((t) => {
+            if (t.id !== fresh.id) return t;
+            const prevLen = t.chatHistory?.length || 0;
             const freshLen = fresh.chatHistory?.length || 0;
-            if (prevLen !== freshLen || prev.status !== fresh.status || prev.response !== fresh.response) {
+            if (prevLen !== freshLen || t.status !== fresh.status || t.response !== fresh.response) {
               return fresh;
             }
-            return prev;
-          });
-        }
+            return t;
+          })
+        );
       } catch (_) {}
-    }, 4000);
-    return () => clearInterval(interval);
+    };
+
+    syncActiveTicket();
+    const interval = setInterval(syncActiveTicket, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, [activeTicket?.id]);
 
   const handleCreateTicket = async (e: React.FormEvent) => {

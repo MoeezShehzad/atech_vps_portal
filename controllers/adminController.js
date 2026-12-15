@@ -11,14 +11,22 @@ import os from 'os';
 import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma.js';
 import hypervService from '../services/hypervService.js';
-import { sendTicketReplyNotification, sendInvoiceReceiptEmail } from '../services/emailService.js';
+import { sendTicketReplyNotification, sendInvoiceReceiptEmail, sendRefundConfirmationEmail } from '../services/emailService.js';
 import { calculateTicketMetrics } from '../services/ticketAutomationService.js';
 import { sanitizeAuditDetails } from './securityController.js';
 import { createStripeRefund } from '../services/stripeService.js';
 import { gracefulSuspendSubscription, reactivateSubscription } from '../services/billingRetentionService.js';
-import { startBroadcastCampaign, getBroadcastJobStatus as getJobStatus, listRecentBroadcasts } from '../services/safeBroadcastService.js';
+import {
+  startBroadcastCampaign,
+  getBroadcastJobStatus as getJobStatus,
+  listRecentBroadcasts,
+  getBroadcastLovs,
+  resolveBroadcastRecipients,
+} from '../services/safeBroadcastService.js';
+import { queryEmailAuditLogs } from '../services/emailAuditService.js';
 import { sanitizeInfrastructureError } from '../lib/errorSanitizer.js';
 import { apiCache } from '../services/cacheService.js';
+import { logVmEvent, extractClientIp } from '../services/auditLogService.js';
 
 /**
  * 1. GET /api/admin/overview
@@ -413,16 +421,32 @@ export async function adminPowerControl(req, res) {
       data: { status: newStatus },
     });
 
-    // Record audit log
+    // Record audit log (DB + Per-VM Excel CSV / Column Table with ADMIN role & Public IP)
+    const adminIp = extractClientIp(req) || 'N/A';
     await prisma.activityLog.create({
       data: {
         userId: req.adminUser.userId,
         vmId: vm.vmId,
         action: `ADMIN_POWER_${action}`,
         status: 'SUCCESS',
-        details: `Administrator ${req.adminUser.email} executed ${action} on VM '${vmTargetName}' owned by ${vm.user?.email || 'N/A'}`,
+        details: `Administrator ${req.adminUser.email} (${adminIp}) executed ${action} on VM '${vmTargetName}' owned by ${vm.user?.email || 'N/A'}`,
       },
     });
+
+    logVmEvent({
+      userId: req.adminUser.userId,
+      vmId: vm.vmId,
+      vmName: vmTargetName,
+      category: 'lifecycle',
+      level: 'WARN',
+      action: `ADMIN_POWER_${action}`,
+      status: 'SUCCESS',
+      actorRole: 'ADMIN',
+      actor: req.adminUser.email,
+      actorIp: adminIp,
+      details: { ownerEmail: vm.user?.email || 'N/A', newStatus },
+      skipDb: true,
+    }).catch(() => {});
 
     res.json({
       success: true,
@@ -530,7 +554,31 @@ export async function impersonateUser(req, res) {
       return res.status(404).json({ error: 'Target user not found' });
     }
 
-    const secret = process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+    // SECURITY: privileged accounts (Admin / Superuser / Support_Staff) can never be impersonated.
+    const targetRoleNames = (targetUser.userRoles || [])
+      .map((ur) => String(ur.role?.roleName || '').trim().toLowerCase())
+      .filter(Boolean);
+    const PROTECTED_IMPERSONATION_ROLES = ['admin', 'administrator', 'superuser', 'support_staff', 'support staff', 'customer support'];
+    if (
+      targetUser.userId === req.adminUser.userId ||
+      targetRoleNames.some((r) => PROTECTED_IMPERSONATION_ROLES.includes(r))
+    ) {
+      await prisma.activityLog.create({
+        data: {
+          userId: req.adminUser.userId,
+          action: 'ADMIN_IMPERSONATE_USER',
+          status: 'BLOCKED',
+          details: `Blocked impersonation of privileged account ID ${targetUserId} by ${req.adminUser.email}`,
+        },
+      }).catch(() => {});
+      return res.status(403).json({ error: 'Privileged staff and administrator accounts cannot be impersonated.' });
+    }
+
+    // Must be signed with the access-token secret and typed 'access' so authenticateToken accepts it
+    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+    if (!secret) {
+      return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+    }
     const userRolesList = targetUser.userRoles?.map((ur) => ur.role?.roleName).filter(Boolean) || ['Customer'];
     const primaryRole = userRolesList[0] || 'Customer';
 
@@ -543,6 +591,8 @@ export async function impersonateUser(req, res) {
         roles: userRolesList,
         isImpersonated: true,
         impersonatedBy: req.adminUser.email,
+        impersonatorId: req.adminUser.userId,
+        typ: 'access',
       },
       secret,
       { expiresIn: '2h' }
@@ -920,22 +970,82 @@ export async function deleteIpFromPool(req, res) {
  */
 export async function getSecurityThreats(req, res) {
   try {
-    const failedLogins = await prisma.securityLog.findMany({
-      where: { result: 'FAILED' },
-      take: 50,
-      orderBy: { timestamp: 'desc' },
-      include: { user: { select: { email: true } } },
-    });
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const [failedLogins, alertEvents, bannedLogs] = await Promise.all([
+      prisma.securityLog.findMany({
+        where: { result: 'FAILED' },
+        take: 100,
+        orderBy: { timestamp: 'desc' },
+        include: { user: { select: { email: true } } },
+      }),
+      prisma.securityLog.findMany({
+        where: {
+          action: {
+            in: [
+              'FAILED_LOGIN_ALERT_SENT',
+              'SECURITY_ALERT_ESCALATED_REVOKE',
+              'BRUTE_FORCE_DETECTED',
+              'HTTP_FLOOD_DETECTED',
+            ],
+          },
+        },
+        take: 50,
+        orderBy: { timestamp: 'desc' },
+        include: { user: { select: { email: true } } },
+      }),
+      prisma.activityLog.findMany({
+        where: { action: 'ADMIN_BAN_IP' },
+        take: 50,
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    // Group repeat offender IPs (>= 3 failures in last 24h)
+    const offenderMap = new Map();
+    for (const f of failedLogins) {
+      if (new Date(f.timestamp) < since24h) continue;
+      const ip = f.ipAddress || 'Unknown';
+      const entry = offenderMap.get(ip) || { ipAddress: ip, attempts24h: 0, targetedAccounts: new Set(), lastSeen: f.timestamp };
+      entry.attempts24h += 1;
+      if (f.user?.email) entry.targetedAccounts.add(f.user.email);
+      if (new Date(f.timestamp) > new Date(entry.lastSeen)) entry.lastSeen = f.timestamp;
+      offenderMap.set(ip, entry);
+    }
+
+    const repeatOffenders = Array.from(offenderMap.values())
+      .filter((o) => o.attempts24h >= 3)
+      .map((o) => ({
+        ipAddress: o.ipAddress,
+        attempts24h: o.attempts24h,
+        targetedAccounts: Array.from(o.targetedAccounts),
+        lastSeen: o.lastSeen,
+      }))
+      .sort((a, b) => b.attempts24h - a.attempts24h);
 
     res.json({
       success: true,
-      threats: failedLogins.map((f) => ({
+      threats: failedLogins.slice(0, 50).map((f) => ({
         id: f.logId.toString(),
         action: f.action,
         ipAddress: f.ipAddress || 'Unknown',
         targetUser: f.user?.email || 'N/A',
         details: f.details || '',
         timestamp: f.timestamp,
+      })),
+      repeatOffenders,
+      recentAlerts: alertEvents.map((a) => ({
+        id: a.logId.toString(),
+        action: a.action,
+        severity: a.result,
+        ipAddress: a.ipAddress || 'Unknown',
+        targetUser: a.user?.email || 'N/A',
+        details: a.details || '',
+        timestamp: a.timestamp,
+      })),
+      bannedIps: bannedLogs.map((b) => ({
+        id: b.activityId.toString(),
+        details: b.details || '',
+        createdAt: b.createdAt,
       })),
     });
   } catch (error) {
@@ -1616,7 +1726,11 @@ export async function processAdminRefund(req, res) {
   try {
     const invoiceId = req.params.id ? Number(req.params.id) : req.body.invoiceId ? Number(req.body.invoiceId) : null;
     const paymentId = req.body.paymentId ? Number(req.body.paymentId) : null;
-    const { amount, reason = 'Administrative Refund' } = req.body;
+    const { amount, reason = 'requested_by_customer' } = req.body;
+    const VALID_STRIPE_REFUND_REASONS = new Set(['duplicate', 'fraudulent', 'requested_by_customer']);
+    const stripeRefundReason = VALID_STRIPE_REFUND_REASONS.has(String(reason))
+      ? String(reason)
+      : 'requested_by_customer';
 
     let targetInvoice = null;
     let targetPayment = null;
@@ -1624,7 +1738,7 @@ export async function processAdminRefund(req, res) {
     if (invoiceId) {
       targetInvoice = await prisma.invoice.findUnique({
         where: { invoiceId },
-        include: { payments: true, user: true },
+        include: { payments: true, user: true, subscription: { include: { plan: true } } },
       });
       if (targetInvoice && targetInvoice.payments?.length > 0) {
         targetPayment = targetInvoice.payments[0];
@@ -1632,7 +1746,7 @@ export async function processAdminRefund(req, res) {
     } else if (paymentId) {
       targetPayment = await prisma.payment.findUnique({
         where: { paymentId },
-        include: { invoice: true, user: true },
+        include: { invoice: { include: { subscription: { include: { plan: true } } } }, user: true },
       });
       if (targetPayment) targetInvoice = targetPayment.invoice;
     }
@@ -1641,7 +1755,21 @@ export async function processAdminRefund(req, res) {
       return res.status(404).json({ error: 'Invoice or payment record not found' });
     }
 
+    // SECURITY: Prevent double-refunding an already-refunded payment or invoice
+    if (
+      String(targetPayment?.status || '').toUpperCase() === 'REFUNDED' ||
+      String(targetInvoice?.status || '').toUpperCase() === 'REFUNDED'
+    ) {
+      return res.status(409).json({
+        error: 'This payment or invoice has already been refunded.',
+        code: 'ALREADY_REFUNDED',
+      });
+    }
+
     const refundAmount = amount ? Number(amount) : Number(targetPayment?.amount || targetInvoice?.total || 0);
+    if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+      return res.status(400).json({ error: 'Refund amount must be a valid positive number.' });
+    }
 
     // Call Stripe if there is a transaction ID
     let stripeRefundResult = null;
@@ -1649,7 +1777,7 @@ export async function processAdminRefund(req, res) {
       stripeRefundResult = await createStripeRefund({
         transactionId: targetPayment.transactionId,
         amount: refundAmount,
-        reason,
+        reason: stripeRefundReason,
       });
     }
 
@@ -1713,6 +1841,20 @@ export async function processAdminRefund(req, res) {
       if (vm.vmName) {
         hypervService.powerAction(vm.vmName, 'stop').catch(() => {});
       }
+    }
+
+    // Dispatch Official Refund Confirmation Email to Customer (Non-blocking)
+    const refundRecipient = targetInvoice?.user || targetPayment?.user;
+    if (refundRecipient?.email) {
+      sendRefundConfirmationEmail({
+        email: refundRecipient.email,
+        fullName: refundRecipient.fullName,
+        invoiceNumber: targetInvoice?.invoiceNumber || '',
+        refundAmount,
+        currency: (targetPayment?.currency || targetInvoice?.currency || 'USD').trim().toUpperCase(),
+        planName: targetInvoice?.subscription?.plan?.name || 'Cloud VPS Service',
+        reason,
+      }).catch((mailErr) => console.warn('[Refund Email Dispatch Warning]:', mailErr.message));
     }
 
     return res.json({
@@ -1980,37 +2122,134 @@ export async function adminUpdateSubscription(req, res) {
 // ==============================================================================
 
 /**
+ * GET /api/admin/broadcasts/lovs - Returns dropdown LOVs for Notification Composer
+ */
+export function getBroadcastMetadataLovs(req, res) {
+  return res.json({ success: true, lovs: getBroadcastLovs() });
+}
+
+/**
+ * POST /api/admin/broadcasts/preview-recipients - Preview & search users by Country/State/Audience
+ */
+export async function previewBroadcastRecipients(req, res) {
+  try {
+    const {
+      targetMode = 'ALL_MATCHING',
+      targetAudience = 'ALL_USERS',
+      country = '',
+      state = '',
+      search = '',
+      ignoreGeoOnSearch = false,
+    } = req.body || {};
+
+    const users = await resolveBroadcastRecipients({
+      targetMode: 'ALL_MATCHING',
+      targetAudience,
+      country,
+      state,
+      search,
+      ignoreGeoOnSearch: Boolean(ignoreGeoOnSearch),
+    });
+
+    return res.json({
+      success: true,
+      count: users.length,
+      users,
+    });
+  } catch (error) {
+    console.error('previewBroadcastRecipients error:', error);
+    return res.status(500).json({ error: 'Failed to load matching recipients' });
+  }
+}
+
+/**
+ * GET /api/admin/broadcasts/email-logs - Persistent 8-month per-customer email audit log
+ */
+export async function getCustomerEmailAuditLogs(req, res) {
+  try {
+    const { search, country, state, category, status, campaignId, limit = 100, offset = 0 } = req.query;
+    const result = await queryEmailAuditLogs({
+      search,
+      country,
+      state,
+      category,
+      status,
+      campaignId,
+      limit,
+      offset,
+    });
+    return res.json({ success: true, ...result });
+  } catch (error) {
+    console.error('getCustomerEmailAuditLogs error:', error);
+    return res.status(500).json({ error: 'Failed to load customer email audit logs' });
+  }
+}
+
+/**
  * POST /api/admin/broadcasts/dispatch (and /api/admin/broadcast)
  */
 export async function dispatchBroadcastNotification(req, res) {
   try {
-    const { title, message, audience, targetAudience = 'ALL_USERS', channels = { inApp: true, email: true }, priority = 'normal' } = req.body;
+    const {
+      title,
+      message,
+      category = 'GENERAL',
+      priority = 'normal',
+      senderMailbox = 'alerts@atechconsult.com',
+      targetMode = 'ALL_MATCHING',
+      audience,
+      targetAudience = 'ALL_USERS',
+      country = '',
+      state = '',
+      specificUserIds = [],
+      channels = { inApp: true, email: true },
+      scheduleMode = 'IMMEDIATE',
+      scheduledAt = null,
+      durationDays = 1,
+      repeatCadence = 'ONCE',
+    } = req.body;
+
     if (!title || !message) {
       return res.status(400).json({ error: 'Title and message are required' });
+    }
+
+    if (String(targetMode).toUpperCase() === 'SPECIFIC_USERS' && (!Array.isArray(specificUserIds) || specificUserIds.length === 0)) {
+      return res.status(400).json({ error: 'Please select at least one specific user to notify.' });
     }
 
     const aud = audience || targetAudience;
     const result = await startBroadcastCampaign({
       title,
       message,
-      targetAudience: aud,
-      channels,
+      category,
       priority,
+      senderMailbox,
+      targetMode,
+      targetAudience: aud,
+      country,
+      state,
+      specificUserIds,
+      channels,
+      scheduleMode,
+      scheduledAt,
+      durationDays,
+      repeatCadence,
       adminEmail: req.adminUser.email,
     });
 
+    const geoLabel = country ? ` [${country}${state ? `, ${state}` : ''}]` : ' [All Countries]';
     await prisma.activityLog.create({
       data: {
         userId: req.adminUser.userId,
         action: 'ADMIN_BROADCAST_DISPATCHED',
         status: 'SUCCESS',
-        details: `Admin initiated broadcast '${title}' to ${aud}. Total recipients: ${result.totalRecipients}`,
+        details: `Admin initiated ${category} notification '${title}' (${targetMode}/${aud}${geoLabel}, ${durationDays}d, ${scheduleMode}). Total recipients: ${result.totalRecipients}`,
       },
     });
 
     return res.json({
       success: true,
-      message: `Broadcast campaign queued safely (${result.totalRecipients} recipients).`,
+      message: result.message || `Broadcast campaign queued safely (${result.totalRecipients} recipients).`,
       job: result,
     });
   } catch (error) {
@@ -2033,8 +2272,8 @@ export function getBroadcastJobStatus(req, res) {
 /**
  * GET /api/admin/broadcasts/history (and /api/admin/broadcast-history)
  */
-export function getBroadcastHistory(req, res) {
-  const history = listRecentBroadcasts();
+export async function getBroadcastHistory(req, res) {
+  const history = await listRecentBroadcasts();
   return res.json({ success: true, history });
 }
 
@@ -2235,6 +2474,137 @@ export async function exportAdminReportCSV(req, res) {
   } catch (error) {
     console.error('exportAdminReportCSV error:', error);
     res.status(500).json({ error: 'Failed to export CSV report' });
+  }
+}
+
+/**
+ * GET /api/admin/vms/:vmName/logs
+ * Forensic admin view of a VM's active D:\CUSTOMER-VMS\<VMName>\Logs\,
+ * archived E:\SYNOLOGY-LOGS\archived\ logs, and Windows Hyper-V VMMS events.
+ */
+export async function getAdminVmLogs(req, res) {
+  try {
+    const vmName = String(req.params.vmName || '').trim();
+    if (!vmName) return res.status(400).json({ error: 'vmName is required' });
+
+    const category = String(req.query.category || 'all');
+    const level = String(req.query.level || '');
+    const search = String(req.query.search || '');
+    const limit = Math.min(Math.max(Number(req.query.limit || 200), 1), 1000);
+    const includeArchived = req.query.includeArchived !== 'false';
+    const includeHostEvents = req.query.includeHostEvents === 'true';
+    const hours = Number(req.query.hours || 24);
+
+    const [fileLogs, hostEvents, dbVm] = await Promise.all([
+      hypervService
+        .getVmLogs(vmName, { category, level, search, limit, includeArchived })
+        .catch((err) => ({ logs: [], total: 0, error: err.message })),
+      includeHostEvents
+        ? hypervService.getVmHostEvents(vmName, { hours, limit: 100 }).catch(() => ({ events: [] }))
+        : Promise.resolve({ events: [] }),
+      prisma.virtualMachine
+        .findFirst({
+          where: { vmName },
+          select: { vmId: true, vmName: true, status: true, userId: true },
+        })
+        .catch(() => null),
+    ]);
+
+    return res.json({
+      success: true,
+      vmName,
+      vmRecord: dbVm,
+      total: fileLogs?.total || 0,
+      logs: fileLogs?.logs || [],
+      hostEvents: hostEvents?.events || [],
+    });
+  } catch (error) {
+    console.error('getAdminVmLogs error:', error);
+    return res.status(500).json({ error: 'Failed to fetch forensic VM logs' });
+  }
+}
+
+/**
+ * GET /api/admin/logs/disk-health
+ * Monitor Host Disk Guard status for D:\ (VM storage/logs) and E:\ (NAS archives).
+ */
+export async function getAdminLogDiskHealth(req, res) {
+  try {
+    const fresh = req.query.fresh === 'true';
+    const health = await hypervService.getLogDiskHealth(fresh);
+    return res.json({ success: true, ...health });
+  } catch (error) {
+    console.error('getAdminLogDiskHealth error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve host log disk health' });
+  }
+}
+
+/**
+ * GET /api/admin/logs/ip-lookup?ip=x.x.x.x
+ * Instant DMCA / Abuse / Law Enforcement IP attribution lookup across IPPool,
+ * VirtualMachines, Security_Logs, and Activity_Logs.
+ */
+export async function lookupIpAuditTrail(req, res) {
+  try {
+    const ip = String(req.query.ip || '').trim();
+    if (!ip) return res.status(400).json({ error: 'ip query parameter is required' });
+
+    const [ipPoolMatches, vmMatches, securityMatches, activityMatches] = await Promise.all([
+      prisma.iPPool.findMany({
+        where: { ipAddress: ip },
+        include: {
+          assignedVm: {
+            select: {
+              vmId: true,
+              vmName: true,
+              status: true,
+              createdAt: true,
+              user: { select: { userId: true, email: true, fullName: true } },
+            },
+          },
+        },
+      }),
+      prisma.virtualMachine.findMany({
+        where: {
+          ipPool: { some: { ipAddress: ip } },
+        },
+        select: {
+          vmId: true,
+          vmName: true,
+          status: true,
+          createdAt: true,
+          user: { select: { userId: true, email: true, fullName: true } },
+          ipPool: { select: { ipAddress: true, ipType: true, status: true } },
+        },
+      }),
+      prisma.securityLog.findMany({
+        where: { ipAddress: ip },
+        orderBy: { timestamp: 'desc' },
+        take: 100,
+        include: { user: { select: { userId: true, email: true, fullName: true } } },
+      }),
+      prisma.activityLog.findMany({
+        where: { details: { contains: ip } },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+        include: {
+          user: { select: { userId: true, email: true, fullName: true } },
+          vm: { select: { vmId: true, vmName: true, status: true } },
+        },
+      }),
+    ]);
+
+    return res.json({
+      success: true,
+      ip,
+      ipPoolMatches,
+      vmMatches,
+      securityMatches,
+      activityMatches,
+    });
+  } catch (error) {
+    console.error('lookupIpAuditTrail error:', error);
+    return res.status(500).json({ error: 'Failed to execute IP audit lookup' });
   }
 }
 

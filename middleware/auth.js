@@ -9,11 +9,17 @@ export const authenticateToken = (req, res, next) => {
     return res.status(401).json({ message: 'Access token required' });
   }
 
-  const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+  const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET; if (!secret) return res.status(500).json({ message: 'Server authentication secret is not configured.' });
 
   jwt.verify(token, secret, (err, decoded) => {
     if (err) {
       return res.status(401).json({ message: 'Invalid or expired token' });
+    }
+
+    // SECURITY: only genuine access tokens may authenticate API requests.
+    // Refresh, sudo, password-reset and email-verification tokens are rejected.
+    if (!decoded || decoded.typ !== 'access') {
+      return res.status(401).json({ message: 'Invalid token type' });
     }
 
     const rolesArray = Array.isArray(decoded.roles)
@@ -25,6 +31,7 @@ export const authenticateToken = (req, res, next) => {
     req.user = {
       ...decoded,
       userId: decoded.userId || decoded.id || decoded.sub,
+      isImpersonated: decoded.isImpersonated === true,
       roles: rolesArray,
       role: rolesArray.some((r) => String(r).toLowerCase() === 'admin' || String(r).toLowerCase() === 'superuser')
         ? 'Admin'
@@ -72,4 +79,48 @@ export const requireAdmin = async (req, res, next) => {
     console.error('requireAdmin error:', error);
     return res.status(500).json({ error: 'Internal privilege verification error' });
   }
-};
+};
+export const requireStaff = (req, res, next) => {
+  const roles = Array.isArray(req.user?.roles) ? req.user.roles : [req.user?.role].filter(Boolean);
+  const ok = roles.some((r) => ['admin', 'superadmin', 'super_admin', 'staff', 'support'].includes(String(r).toLowerCase()));
+  if (!ok) return res.status(403).json({ message: 'Staff privileges required' });
+  next();
+};
+
+// ==============================================================================
+// SECURITY: Impersonation (ghost-mode) guard.
+// Blocks sensitive / irreversible actions when the session is an admin impersonation.
+// ==============================================================================
+export const blockImpersonation = (req, res, next) => {
+  if (req.user?.isImpersonated === true) {
+    return res.status(403).json({
+      error: 'This action is not available during an impersonation session.',
+      code: 'IMPERSONATION_FORBIDDEN',
+    });
+  }
+  return next();
+};
+
+// ==============================================================================
+// SECURITY: Exact, database-backed role checks (no substring matching, no JWT trust).
+// ==============================================================================
+export const ADMIN_ROLE_NAMES = Object.freeze(['admin', 'superuser']);
+export const PRIVILEGED_ROLE_NAMES = Object.freeze(['admin', 'superuser', 'support_staff']);
+
+export const normalizeRoleName = (name) => String(name || '').trim().toLowerCase();
+
+export async function getDbRoleNames(userId) {
+  const id = Number(userId);
+  if (!id) return [];
+  const user = await prisma.user.findUnique({
+    where: { userId: id },
+    select: { isActive: true, userRoles: { select: { role: { select: { roleName: true } } } } },
+  });
+  if (!user || !user.isActive) return [];
+  return user.userRoles.map((ur) => normalizeRoleName(ur.role?.roleName)).filter(Boolean);
+}
+
+export async function userHasAdminRole(userId) {
+  const roles = await getDbRoleNames(userId);
+  return roles.some((r) => ADMIN_ROLE_NAMES.includes(r));
+}

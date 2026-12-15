@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import prisma from '../lib/prisma.js';
 import { safelyRemoveUploadedFile } from '../middleware/uploadMiddleware.js';
+import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
 
 // 1. Fetch current logged-in user profile
 export const getMe = async (req, res) => {
@@ -80,6 +81,18 @@ export const updateMe = async (req, res) => {
     const userId = Number(req.user.id || req.user.userId);
     const { fullName, phone, address, city, state, postalCode, postal_code, country, avatarUrl } = req.body;
     const valueForPostalCode = postalCode ?? postal_code ?? null;
+
+    // Validate phone format and prevent duplicate phone numbers across accounts
+    if (phone !== undefined && String(phone).trim() !== '') {
+      const cleanPhone = String(phone).trim();
+      if (!isValidInternationalPhone(cleanPhone)) {
+        return res.status(400).json({ error: 'Please enter a valid international phone number (7–15 digits).' });
+      }
+      const phoneDup = await findDuplicatePhoneOwner(prisma, cleanPhone, userId);
+      if (phoneDup.exists) {
+        return res.status(409).json({ error: 'This phone number is already registered to another account.' });
+      }
+    }
 
     // If changing avatarUrl to null or a new uploaded file, clean old uploaded file if different
     if (avatarUrl !== undefined) {

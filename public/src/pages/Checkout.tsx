@@ -1,9 +1,45 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { User, Mail, Phone, MapPin, Lock, Eye, EyeOff, CreditCard, Building2 } from 'lucide-react';
+import { loadStripe, type Stripe } from '@stripe/stripe-js';
+import {
+  Elements,
+  CardNumberElement,
+  CardExpiryElement,
+  CardCvcElement,
+  useStripe,
+  useElements,
+} from '@stripe/react-stripe-js';
 import { useAuth } from '../context/AuthContext';
 import { apiCall } from '../services/api';
-import { ModernFloatingInput } from '../components/ModernFormControls';
+import {
+  ModernFloatingInput,
+  ModernCountrySelect,
+  ModernStateSelect,
+  ModernCitySelect,
+  ModernPhoneInput,
+  validateFormattedPhone,
+  type CountryOption,
+  type GeoItem,
+} from '../components/ModernFormControls';
+
+const STRIPE_ELEMENT_OPTIONS = {
+  style: {
+    base: {
+      fontSize: '13px',
+      color: '#0f172a',
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      fontWeight: '600',
+      '::placeholder': {
+        color: '#94a3b8',
+        fontWeight: '500',
+      },
+    },
+    invalid: {
+      color: '#dc2626',
+    },
+  },
+};
 
 type StepId = 'details' | 'review' | 'payment';
 
@@ -20,11 +56,45 @@ const STEPS: Step[] = [
 ];
 
 export default function Checkout() {
+  const [stripePromise, setStripePromise] = useState<Promise<Stripe | null> | null>(null);
+  const [stripeConfigError, setStripeConfigError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    apiCall('/payments/config')
+      .then((res) => {
+        if (!active) return;
+        if (res?.publishableKey) {
+          setStripePromise(loadStripe(res.publishableKey));
+        } else {
+          setStripeConfigError('Stripe publishable key is not configured on the server.');
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setStripeConfigError('Unable to load Stripe payment configuration.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return (
+    <Elements stripe={stripePromise}>
+      <CheckoutContent stripeConfigError={stripeConfigError} />
+    </Elements>
+  );
+}
+
+function CheckoutContent({ stripeConfigError }: { stripeConfigError: string }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const stripe = useStripe();
+  const elements = useElements();
 
   // 1. Connect real AuthContext state
-  const { user, isAuthenticated, loading } = useAuth();
+  const { user, isAuthenticated, loading, login } = useAuth();
 
   // Retrieve incoming server configuration or fallback defaults
   const orderData = location.state?.configurationOrder || {
@@ -51,6 +121,24 @@ export default function Checkout() {
   // State Management
   const [currentStep, setCurrentStep] = useState<StepId>('details');
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
+  const [guestAuthMode, setGuestAuthMode] = useState<'register' | 'existing_login' | 'verify_otp'>('register');
+  const [existingAccountInfo, setExistingAccountInfo] = useState<{ email: string; provider?: string; emailVerified?: boolean } | null>(null);
+  const [inlineLoginPassword, setInlineLoginPassword] = useState('');
+  const [inlineOtpCode, setInlineOtpCode] = useState('');
+  const [inlineOtpSessionToken, setInlineOtpSessionToken] = useState<string | null>(null);
+  const [isCheckingEmail, setIsCheckingEmail] = useState(false);
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+  const [authStepError, setAuthStepError] = useState('');
+  const [authStepInfo, setAuthStepInfo] = useState('');
+
+  const clearFieldError = (field: string) => {
+    setErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
 
   // Form state for logged-in or guest users
   const [customerInfo, setCustomerInfo] = useState({
@@ -62,11 +150,111 @@ export default function Checkout() {
     confirmPassword: '',
     address: '',
     city: '',
+    state: '',
     zip: '',
     country: 'United States',
     termsAccepted: false,
   });
   const [showGuestPassword, setShowGuestPassword] = useState(false);
+
+  // Live Geo Dropdowns (Country / State / City) matching AccountSettings
+  const [countriesList, setCountriesList] = useState<CountryOption[]>([]);
+  const [loadingCountries, setLoadingCountries] = useState(true);
+  const [selectedCountryCode, setSelectedCountryCode] = useState('US');
+  const [provincesList, setProvincesList] = useState<GeoItem[]>([]);
+  const [loadingProvinces, setLoadingProvinces] = useState(false);
+  const [citiesList, setCitiesList] = useState<GeoItem[]>([]);
+  const [loadingCities, setLoadingCities] = useState(false);
+
+  const fetchProvinces = async (countryCode: string) => {
+    if (!countryCode) return;
+    setLoadingProvinces(true);
+    try {
+      const res = await apiCall(`/geo/provinces?countryCode=${encodeURIComponent(countryCode)}`);
+      if (res && res.provinces) {
+        setProvincesList(res.provinces);
+      } else {
+        setProvincesList([]);
+      }
+    } catch {
+      setProvincesList([]);
+    } finally {
+      setLoadingProvinces(false);
+    }
+  };
+
+  const fetchCities = async (provinceId: string | number, countryCode?: string, stateCode?: string) => {
+    if (!provinceId) return;
+    setLoadingCities(true);
+    try {
+      const qs = new URLSearchParams({ provinceId: String(provinceId) });
+      if (countryCode) qs.set('countryCode', countryCode);
+      if (stateCode) qs.set('stateCode', stateCode);
+      const res = await apiCall(`/geo/cities?${qs.toString()}`);
+      if (res && res.cities) {
+        setCitiesList(res.cities);
+      } else {
+        setCitiesList([]);
+      }
+    } catch {
+      setCitiesList([]);
+    } finally {
+      setLoadingCities(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    setLoadingCountries(true);
+    apiCall('/geo/countries')
+      .then((res) => {
+        if (!active) return;
+        if (res && res.countries) {
+          setCountriesList(res.countries);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingCountries(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (countriesList.length > 0 && customerInfo.country) {
+      const match = countriesList.find(
+        (c) =>
+          c.name.toLowerCase() === customerInfo.country.toLowerCase() ||
+          c.code.toLowerCase() === customerInfo.country.toLowerCase()
+      );
+      if (match) {
+        setSelectedCountryCode(match.code);
+        fetchProvinces(match.code);
+      } else {
+        fetchProvinces(selectedCountryCode || 'US');
+      }
+    }
+  }, [customerInfo.country, countriesList.length]);
+
+  // Auto-load cities for a pre-filled State / Province once provincesList is available
+  useEffect(() => {
+    if (provincesList.length > 0 && customerInfo.state) {
+      const matchedProvince = provincesList.find(
+        (p) =>
+          p.name.toLowerCase() === customerInfo.state.trim().toLowerCase() ||
+          (p.code && p.code.toLowerCase() === customerInfo.state.trim().toLowerCase())
+      );
+      if (matchedProvince?.id) {
+        fetchCities(
+          matchedProvince.id,
+          matchedProvince.countryCode || selectedCountryCode,
+          matchedProvince.code
+        );
+      }
+    }
+  }, [provincesList, customerInfo.state, selectedCountryCode]);
 
   // Pre-fill fields whenever the authenticated user is loaded
   useEffect(() => {
@@ -81,11 +269,40 @@ export default function Checkout() {
         phone: u.phone || '',
         address: u.address || '',
         city: u.city || '',
+        state: u.state || prev.state || '',
         zip: u.postalCode || '',
         country: u.country || 'United States',
       }));
     }
   }, [user]);
+
+  // Fetch freshest profile from /users/me on mount so State / Province & location details are always in sync
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    apiCall('/users/me', { method: 'GET' })
+      .then((profile) => {
+        if (!active || !profile) return;
+        const p = profile.user || profile;
+        const nameParts = p.fullName ? String(p.fullName).split(' ') : ['', ''];
+        setCustomerInfo((prev) => ({
+          ...prev,
+          firstName: nameParts[0] || prev.firstName,
+          lastName: nameParts.slice(1).join(' ') || prev.lastName,
+          email: p.email || prev.email,
+          phone: p.phone ?? prev.phone,
+          address: p.address ?? prev.address,
+          city: p.city ?? prev.city,
+          state: p.state ?? prev.state,
+          zip: p.postalCode ?? prev.zip,
+          country: p.country || prev.country || 'United States',
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   const [savedPaymentMethod, setSavedPaymentMethod] = useState<{
     methodId: number;
@@ -94,8 +311,9 @@ export default function Checkout() {
     expMonth: string;
     expYear: string;
     holderName?: string;
+    isStripeBacked?: boolean;
   } | null>(null);
-  const [useSavedCard, setUseSavedCard] = useState(true);
+  const [useSavedCard, setUseSavedCard] = useState(false);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -103,7 +321,7 @@ export default function Checkout() {
         .then((res) => {
           if (res && res.hasSavedMethod && res.method) {
             setSavedPaymentMethod(res.method);
-            setUseSavedCard(true);
+            setUseSavedCard(Boolean(res.method.isStripeBacked));
           }
         })
         .catch(() => {});
@@ -111,8 +329,16 @@ export default function Checkout() {
   }, [isAuthenticated]);
 
   const [paymentMethod, setPaymentMethod] = useState<'card' | 'bank_transfer'>('card');
-  const [selectedCardBrand, setSelectedCardBrand] = useState<'Visa' | 'Mastercard' | 'American Express'>('Visa');
-  const [cardDetails, setCardDetails] = useState({ number: '', expiry: '', cvc: '', name: '' });
+  const [selectedCardBrand, setSelectedCardBrand] = useState<'Visa' | 'Mastercard' | 'American Express' | 'Discover' | ''>('');
+  const [cardDetails, setCardDetails] = useState({ name: '' });
+  const [stripeCardState, setStripeCardState] = useState({
+    numberComplete: false,
+    expiryComplete: false,
+    cvcComplete: false,
+    numberError: '',
+    expiryError: '',
+    cvcError: '',
+  });
   const [bankDetails, setBankDetails] = useState({
     bankName: '',
     sortCode: '',
@@ -126,9 +352,9 @@ export default function Checkout() {
     orderData?.deployPreference || 'immediate'
   );
 
-  // Adjustment #4: When customer pays with Credit Card, charge 1.5% fee on whole amount, TAX is 0%.
+  // Adjustment #4: When customer pays with Credit Card, charge 3.5% fee on whole amount, TAX is 0%.
   const isCardPayment = paymentMethod === 'card';
-  const cardFee = isCardPayment ? Number((orderSubtotal * 0.015).toFixed(2)) : 0;
+  const cardFee = isCardPayment ? Number((orderSubtotal * 0.035).toFixed(2)) : 0;
   const taxAmount = 0.00;
   const finalPayableAmount = Number((orderSubtotal + cardFee + taxAmount).toFixed(2));
 
@@ -147,31 +373,6 @@ export default function Checkout() {
   const stepOrder: StepId[] = ['details', 'review', 'payment'];
   const currentIndex = stepOrder.indexOf(currentStep);
 
-  // Auto-detect card brand from card number
-  const handleCardNumberChange = (rawVal: string) => {
-    const clean = rawVal.replace(/[^0-9]/g, '').slice(0, 16);
-    // Auto-spacing every 4 digits
-    const formatted = clean.replace(/(\d{4})/g, '$1 ').trim();
-
-    if (clean.startsWith('4')) {
-      setSelectedCardBrand('Visa');
-    } else if (/^5[1-5]/.test(clean) || /^2[2-7]/.test(clean)) {
-      setSelectedCardBrand('Mastercard');
-    } else if (/^3[47]/.test(clean)) {
-      setSelectedCardBrand('American Express');
-    }
-
-    setCardDetails((prev) => ({ ...prev, number: formatted }));
-  };
-
-  const handleExpiryChange = (rawVal: string) => {
-    let clean = rawVal.replace(/[^0-9]/g, '').slice(0, 4);
-    if (clean.length >= 3) {
-      clean = `${clean.slice(0, 2)}/${clean.slice(2)}`;
-    }
-    setCardDetails((prev) => ({ ...prev, expiry: clean }));
-  };
-
   const handleSortCodeChange = (rawVal: string) => {
     let clean = rawVal.replace(/[^0-9]/g, '').slice(0, 6);
     if (clean.length > 4) {
@@ -182,42 +383,258 @@ export default function Checkout() {
     setBankDetails((prev) => ({ ...prev, sortCode: clean }));
   };
 
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const PASSWORD_COMPLEXITY_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>_+\-=[\]\\/]).{8,}$/;
+
+  const handleCheckEmailExists = async (rawEmail?: string): Promise<boolean> => {
+    if (isAuthenticated) return false;
+    const normalized = (rawEmail ?? customerInfo.email).trim().toLowerCase();
+    if (!normalized || !EMAIL_REGEX.test(normalized)) return false;
+
+    setIsCheckingEmail(true);
+    try {
+      const res = await apiCall('/auth/check-email', {
+        method: 'POST',
+        body: JSON.stringify({ email: normalized }),
+      });
+      if (res?.exists) {
+        setExistingAccountInfo({
+          email: normalized,
+          provider: res.provider || 'LOCAL',
+          emailVerified: res.emailVerified,
+        });
+        setGuestAuthMode('existing_login');
+        setAuthStepError('');
+        setAuthStepInfo('');
+        clearFieldError('email');
+        return true;
+      }
+      if (guestAuthMode === 'existing_login') {
+        setExistingAccountInfo(null);
+        setGuestAuthMode('register');
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      setIsCheckingEmail(false);
+    }
+  };
+
+  const [isCheckingPhone, setIsCheckingPhone] = useState(false);
+  const [phoneStatus, setPhoneStatus] = useState<'idle' | 'available' | 'taken' | 'invalid'>('idle');
+
+  const handleCheckPhoneAvailability = async (rawPhone: string): Promise<boolean> => {
+    const trimmed = rawPhone.trim();
+    if (!trimmed) {
+      setPhoneStatus('idle');
+      return true;
+    }
+
+    const fmt = validateFormattedPhone(trimmed, countriesList, selectedCountryCode);
+    if (!fmt.valid) {
+      setPhoneStatus('invalid');
+      setErrors((prev) => ({ ...prev, phone: fmt.error || 'Enter a valid phone number.' }));
+      return false;
+    }
+
+    setIsCheckingPhone(true);
+    try {
+      const res = await apiCall('/auth/check-phone', {
+        method: 'POST',
+        body: JSON.stringify({
+          phone: trimmed,
+          excludeUserId: isAuthenticated && user?.userId ? user.userId : undefined,
+        }),
+      });
+      if (res?.exists) {
+        setPhoneStatus('taken');
+        setErrors((prev) => ({
+          ...prev,
+          phone: res.message || 'This phone number is already registered to another account.',
+        }));
+        return false;
+      }
+      setPhoneStatus('available');
+      clearFieldError('phone');
+      return true;
+    } catch (err: any) {
+      if (err?.message && /already registered/i.test(err.message)) {
+        setPhoneStatus('taken');
+        setErrors((prev) => ({ ...prev, phone: err.message }));
+        return false;
+      }
+      return true;
+    } finally {
+      setIsCheckingPhone(false);
+    }
+  };
+
+  // Live debounced duplicate phone check as soon as user finishes entering a valid phone number
+  useEffect(() => {
+    const trimmed = customerInfo.phone.trim();
+    if (!trimmed) {
+      setPhoneStatus('idle');
+      return;
+    }
+    const fmt = validateFormattedPhone(trimmed, countriesList, selectedCountryCode);
+    if (!fmt.valid) return;
+
+    const timer = setTimeout(() => {
+      handleCheckPhoneAvailability(trimmed);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [customerInfo.phone, selectedCountryCode, countriesList.length, isAuthenticated, user?.userId]);
+
+  const handleInlineLogin = async () => {
+    const emailToUse = (existingAccountInfo?.email || customerInfo.email).trim().toLowerCase();
+    if (!inlineLoginPassword) {
+      setAuthStepError('Please enter your account password to sign in.');
+      return;
+    }
+
+    setIsSubmittingAuth(true);
+    setAuthStepError('');
+    try {
+      const res = await apiCall('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: emailToUse, password: inlineLoginPassword }),
+      });
+      if (!res?.accessToken || !res?.user) {
+        throw new Error(res?.error || 'Unable to sign in. Please check your password.');
+      }
+      login(res.accessToken, res.user);
+      setInlineLoginPassword('');
+      setGuestAuthMode('register');
+      setExistingAccountInfo(null);
+
+      // If the user's profile already has billing address (or they already typed it), proceed to Step 2
+      const hasAddress = Boolean((res.user.address || customerInfo.address).trim());
+      const hasCity = Boolean((res.user.city || customerInfo.city).trim());
+      const hasZip = Boolean((res.user.postalCode || customerInfo.zip).trim());
+      if (hasAddress && hasCity && hasZip) {
+        setCurrentStep('review');
+      } else {
+        setAuthStepInfo('Signed in! Please confirm your billing address below to continue.');
+      }
+    } catch (err: any) {
+      setAuthStepError(err.message || 'Invalid email or password.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const handleInlineVerifyOtp = async () => {
+    const cleanOtp = inlineOtpCode.replace(/\D/g, '').trim();
+    if (cleanOtp.length !== 6) {
+      setAuthStepError('Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+
+    setIsSubmittingAuth(true);
+    setAuthStepError('');
+    try {
+      const res = await apiCall('/auth/verify-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: customerInfo.email.trim().toLowerCase(),
+          otp: cleanOtp,
+          purpose: 'VERIFY_EMAIL',
+          sessionToken: inlineOtpSessionToken,
+        }),
+      });
+      if (!res?.accessToken || !res?.user) {
+        throw new Error(res?.error || 'Verification failed. Please check the code and try again.');
+      }
+      login(res.accessToken, res.user);
+      setGuestAuthMode('register');
+      setInlineOtpCode('');
+      setAuthStepInfo('');
+      setCurrentStep('review');
+    } catch (err: any) {
+      setAuthStepError(err.message || 'Invalid or expired verification code.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const handleResendInlineOtp = async () => {
+    setIsSubmittingAuth(true);
+    setAuthStepError('');
+    try {
+      const res = await apiCall('/auth/send-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: customerInfo.email.trim().toLowerCase(),
+          purpose: 'VERIFY_EMAIL',
+        }),
+      });
+      if (res?.sessionToken) {
+        setInlineOtpSessionToken(res.sessionToken);
+      }
+      setAuthStepInfo('A new 6-digit verification code has been sent to your email.');
+    } catch (err: any) {
+      setAuthStepError(err.message || 'Failed to resend verification code.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
   // FORM VALIDATION GUARD
   const validateStep = (): boolean => {
     const newErrors: { [key: string]: string } = {};
 
     if (currentStep === 'details') {
       if (isAuthenticated) {
+        if (customerInfo.phone.trim()) {
+          const phoneFmt = validateFormattedPhone(customerInfo.phone, countriesList, selectedCountryCode);
+          if (!phoneFmt.valid) newErrors.phone = phoneFmt.error || 'Enter a valid phone number';
+          else if (phoneStatus === 'taken') newErrors.phone = 'This phone number is already registered to another account.';
+        }
         if (!customerInfo.address.trim()) newErrors.address = 'Street address is required';
         if (!customerInfo.city.trim()) newErrors.city = 'City is required';
         if (!customerInfo.zip.trim()) newErrors.zip = 'Postal code is required';
-        if (!customerInfo.termsAccepted) newErrors.termsAccepted = 'You must agree to the Terms and Conditions before proceeding.';
       } else {
         if (!customerInfo.firstName.trim()) newErrors.firstName = 'First name is required';
         if (!customerInfo.lastName.trim()) newErrors.lastName = 'Last name is required';
-        if (!customerInfo.email.trim()) newErrors.email = 'Email address is required';
-        if (!customerInfo.phone.trim()) newErrors.phone = 'Phone number is required';
+        const trimmedEmail = customerInfo.email.trim();
+        if (!trimmedEmail) newErrors.email = 'Email address is required';
+        else if (!EMAIL_REGEX.test(trimmedEmail)) newErrors.email = 'Enter a valid email address (e.g. name@company.com)';
+
+        if (!customerInfo.phone.trim()) {
+          newErrors.phone = 'Phone number is required';
+        } else {
+          const phoneFmt = validateFormattedPhone(customerInfo.phone, countriesList, selectedCountryCode);
+          if (!phoneFmt.valid) newErrors.phone = phoneFmt.error || 'Enter a valid phone number (7–15 digits)';
+          else if (phoneStatus === 'taken') newErrors.phone = 'This phone number is already registered to another account.';
+        }
+
         if (!customerInfo.password) newErrors.password = 'Password is required';
+        else if (!PASSWORD_COMPLEXITY_REGEX.test(customerInfo.password)) {
+          newErrors.password = 'Min 8 chars with uppercase, lowercase, number & special character';
+        }
         if (customerInfo.password !== customerInfo.confirmPassword) {
           newErrors.confirmPassword = 'Passwords do not match';
         }
         if (!customerInfo.address.trim()) newErrors.address = 'Street address is required';
         if (!customerInfo.city.trim()) newErrors.city = 'City is required';
         if (!customerInfo.zip.trim()) newErrors.zip = 'Postal code is required';
-        if (!customerInfo.termsAccepted) newErrors.termsAccepted = 'You must agree to the Terms and Conditions before proceeding.';
+        if (!customerInfo.termsAccepted) newErrors.termsAccepted = 'You must accept terms & conditions';
       }
     }
 
     if (currentStep === 'payment' && paymentMethod === 'card') {
-      if (savedPaymentMethod && useSavedCard) {
+      if (savedPaymentMethod?.isStripeBacked && useSavedCard) {
         setErrors({});
         return true;
       }
       if (!cardDetails.name.trim()) newErrors.cardName = 'Cardholder name is required';
-      const cleanNum = cardDetails.number.replace(/\s+/g, '');
-      if (!cleanNum || cleanNum.length < 13) newErrors.cardNumber = 'Valid card number is required';
-      if (!cardDetails.expiry.trim() || !cardDetails.expiry.includes('/')) newErrors.cardExpiry = 'Valid expiration (MM/YY) is required';
-      if (!cardDetails.cvc.trim() || cardDetails.cvc.length < 3) newErrors.cardCvc = 'Valid CVC code is required';
+      if (stripeCardState.numberError) newErrors.cardNumber = stripeCardState.numberError;
+      else if (!stripeCardState.numberComplete) newErrors.cardNumber = 'Valid card number is required';
+      if (stripeCardState.expiryError) newErrors.cardExpiry = stripeCardState.expiryError;
+      else if (!stripeCardState.expiryComplete) newErrors.cardExpiry = 'Valid expiration (MM/YY) is required';
+      if (stripeCardState.cvcError) newErrors.cardCvc = stripeCardState.cvcError;
+      else if (!stripeCardState.cvcComplete) newErrors.cardCvc = 'Valid CVC code is required';
     }
 
     if (currentStep === 'payment' && paymentMethod === 'bank_transfer') {
@@ -234,7 +651,94 @@ export default function Checkout() {
   };
 
   const nextStep = async () => {
+    if (currentStep === 'details' && !isAuthenticated) {
+      if (guestAuthMode === 'existing_login') {
+        await handleInlineLogin();
+        return;
+      }
+      if (guestAuthMode === 'verify_otp') {
+        await handleInlineVerifyOtp();
+        return;
+      }
+    }
+
     if (!validateStep()) return;
+
+    // Verify phone number uniqueness against existing accounts before leaving Billing Details
+    if (currentStep === 'details' && customerInfo.phone.trim()) {
+      const phoneOk = await handleCheckPhoneAvailability(customerInfo.phone);
+      if (!phoneOk) return;
+    }
+
+    if (currentStep === 'details' && !isAuthenticated) {
+      setIsSubmittingAuth(true);
+      setAuthStepError('');
+      setAuthStepInfo('');
+      try {
+        const normalizedEmail = customerInfo.email.trim().toLowerCase();
+
+        // 1. Check if email is already registered so we never try to create a duplicate account
+        const alreadyExists = await handleCheckEmailExists(normalizedEmail);
+        if (alreadyExists) {
+          return;
+        }
+
+        // 2. Actually create the customer account in the database
+        const regRes = await apiCall('/auth/register', {
+          method: 'POST',
+          body: JSON.stringify({
+            fullName: `${customerInfo.firstName.trim()} ${customerInfo.lastName.trim()}`.trim(),
+            email: normalizedEmail,
+            password: customerInfo.password,
+            phone: customerInfo.phone.trim(),
+            address: customerInfo.address.trim(),
+            city: customerInfo.city.trim(),
+            state: customerInfo.state.trim() || undefined,
+            postalCode: customerInfo.zip.trim(),
+            country: customerInfo.country || 'United States',
+            accountType: 'individual',
+          }),
+        });
+
+        if (regRes?.accessToken && regRes?.user) {
+          login(regRes.accessToken, regRes.user);
+          setCurrentStep('review');
+          return;
+        }
+
+        if (regRes?.requiresOtp) {
+          setInlineOtpSessionToken(regRes.sessionToken || null);
+          setGuestAuthMode('verify_otp');
+          setAuthStepInfo(`Account created! Enter the 6-digit verification code we just emailed to ${normalizedEmail} to continue to payment.`);
+          return;
+        }
+
+        // Auto-verified fallback (e.g. mail offline) -> sign in immediately
+        const loginRes = await apiCall('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ email: normalizedEmail, password: customerInfo.password }),
+        });
+        if (loginRes?.accessToken && loginRes?.user) {
+          login(loginRes.accessToken, loginRes.user);
+          setCurrentStep('review');
+          return;
+        }
+
+        throw new Error('Account created, but automatic sign-in failed. Please sign in to continue.');
+      } catch (err: any) {
+        const msg = String(err?.message || 'Account creation failed. Please review your details.');
+        if (msg.toLowerCase().includes('already exists') || msg.toLowerCase().includes('already registered')) {
+          setExistingAccountInfo({ email: customerInfo.email.trim().toLowerCase(), provider: 'LOCAL' });
+          setGuestAuthMode('existing_login');
+          setAuthStepError('');
+        } else {
+          setAuthStepError(msg);
+        }
+        return;
+      } finally {
+        setIsSubmittingAuth(false);
+      }
+    }
 
     if (currentStep === 'details' && isAuthenticated) {
       try {
@@ -243,6 +747,7 @@ export default function Checkout() {
           body: JSON.stringify({
             address: customerInfo.address,
             city: customerInfo.city,
+            state: customerInfo.state,
             postalCode: customerInfo.zip,
             country: customerInfo.country,
             phone: customerInfo.phone,
@@ -281,29 +786,101 @@ export default function Checkout() {
 
     try {
       if (paymentMethod === 'card') {
-        const payload: any = {
-          planId: orderData.plan?.planId || 1,
-          amount: finalPayableAmount,
-          subtotal: orderSubtotal,
-          processingFee: cardFee,
-          term: orderData.term?.id || '1m',
-          couponCode: orderData.appliedCoupon?.code,
-          customerInfo,
-        };
-
-        if (savedPaymentMethod && useSavedCard) {
-          payload.useSavedMethod = true;
-        } else {
-          payload.cardBrand = selectedCardBrand;
-          payload.cardNumber = cardDetails.number;
-          payload.cardExpiry = cardDetails.expiry;
-          payload.cardCvc = cardDetails.cvc;
-          payload.cardName = cardDetails.name || `${customerInfo.firstName} ${customerInfo.lastName}`.trim();
+        if (stripeConfigError) {
+          throw new Error(stripeConfigError);
+        }
+        if (!stripe || !elements) {
+          throw new Error('Stripe secure payment form is still initializing. Please wait a moment and try again.');
         }
 
+        const isUsingSavedStripeCard = Boolean(savedPaymentMethod?.isStripeBacked && useSavedCard);
+
+        // Step 1: Create (or confirm for saved card) a real Stripe PaymentIntent on the backend
+        const intentRes = await apiCall('/payments/create-intent', {
+          method: 'POST',
+          body: JSON.stringify({
+            planId: orderData.plan?.planId || 1,
+            planName: orderData.plan?.name || 'VPS Plan',
+            amount: finalPayableAmount,
+            currency: 'USD',
+            term: orderData.term?.id || '1m',
+            couponCode: orderData.appliedCoupon?.code,
+            useSavedMethod: isUsingSavedStripeCard,
+          }),
+        });
+
+        if (!intentRes?.success || !intentRes?.paymentIntentId) {
+          if (intentRes?.requiresNewCard) {
+            setUseSavedCard(false);
+          }
+          throw new Error(intentRes?.error || 'Failed to initialize Stripe payment.');
+        }
+
+        let confirmedPaymentIntentId = intentRes.paymentIntentId as string;
+
+        // Step 2: Confirm payment client-side with Stripe.js (handles tokenization & 3D Secure / SCA)
+        if (isUsingSavedStripeCard) {
+          if (intentRes.requiresAction || intentRes.status === 'requires_action') {
+            const scaResult = await stripe.confirmCardPayment(intentRes.clientSecret);
+            if (scaResult.error) {
+              throw new Error(scaResult.error.message || 'Card authentication failed.');
+            }
+            if (scaResult.paymentIntent?.status !== 'succeeded') {
+              throw new Error(`Card payment was not completed (status: ${scaResult.paymentIntent?.status || 'unknown'}).`);
+            }
+            confirmedPaymentIntentId = scaResult.paymentIntent.id;
+          } else if (intentRes.status !== 'succeeded') {
+            throw new Error(`Saved card charge did not succeed (status: ${intentRes.status || 'unknown'}).`);
+          }
+        } else {
+          const cardNumberElement = elements.getElement(CardNumberElement);
+          if (!cardNumberElement) {
+            throw new Error('Card input element is not ready. Please try again.');
+          }
+
+          const cardholderName = cardDetails.name.trim() || `${customerInfo.firstName} ${customerInfo.lastName}`.trim() || user?.fullName || '';
+
+          const confirmResult = await stripe.confirmCardPayment(intentRes.clientSecret, {
+            payment_method: {
+              card: cardNumberElement,
+              billing_details: {
+                name: cardholderName || undefined,
+                email: (isAuthenticated ? user?.email : customerInfo.email) || undefined,
+                phone: customerInfo.phone || undefined,
+                address: {
+                  line1: customerInfo.address || undefined,
+                  city: customerInfo.city || undefined,
+                  postal_code: customerInfo.zip || undefined,
+                },
+              },
+            },
+          });
+
+          if (confirmResult.error) {
+            throw new Error(confirmResult.error.message || 'Card authorization failed. Please check your card details.');
+          }
+
+          if (confirmResult.paymentIntent?.status !== 'succeeded') {
+            throw new Error(`Payment did not complete (status: ${confirmResult.paymentIntent?.status || 'unknown'}).`);
+          }
+
+          confirmedPaymentIntentId = confirmResult.paymentIntent.id;
+        }
+
+        // Step 3: Verify PaymentIntent on backend and finalize Subscription, Invoice, & Receipt
         const res = await apiCall('/payments/process-card', {
           method: 'POST',
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            paymentIntentId: confirmedPaymentIntentId,
+            planId: orderData.plan?.planId || 1,
+            amount: finalPayableAmount,
+            subtotal: orderSubtotal,
+            processingFee: cardFee,
+            term: orderData.term?.id || '1m',
+            couponCode: orderData.appliedCoupon?.code,
+            cardName: cardDetails.name.trim() || `${customerInfo.firstName} ${customerInfo.lastName}`.trim(),
+            customerInfo,
+          }),
         });
 
         if (res.success) {
@@ -316,18 +893,8 @@ export default function Checkout() {
                 customCpu: orderData.plan?.cpuCores,
                 customRam: orderData.plan?.ramGb,
                 customStorage: orderData.plan?.storageGb,
-                username: orderData.adminUsername || (() => {
-                  const osN = (orderData.os?.name || '').toLowerCase();
-                  if (osN.includes('windows')) return (osN.includes('server') || osN.includes('2022') || osN.includes('2025')) ? 'Administrator' : 'user';
-                  if (osN.includes('alma') || osN.includes('centos') || osN.includes('rhel') || osN.includes('rocky')) return 'admin';
-                  if (osN.includes('debian')) return 'user';
-                  return 'ubuntu';
-                })(),
-                password: orderData.rootPassword || (() => {
-                  const osN = (orderData.os?.name || '').toLowerCase();
-                  if (osN.includes('windows')) return osN.includes('2022') ? 'admin@123' : 'Admin@123';
-                  return 'root';
-                })(),
+                username: orderData.adminUsername || 'ubuntu',
+                password: orderData.rootPassword || 'root',
                 authMethod: 'password',
                 enableBackups: orderData.addons?.some((a: any) => a.name?.toLowerCase().includes('backup')),
                 appId: orderData.appId || undefined,
@@ -524,100 +1091,103 @@ export default function Checkout() {
                         placeholder="name@company.com"
                       />
 
-                      <ModernFloatingInput
+                      <ModernPhoneInput
                         label="Phone Number"
-                        type="tel"
+                        countries={countriesList}
+                        loadingCountries={loadingCountries}
+                        defaultCountryCode={selectedCountryCode}
                         value={customerInfo.phone}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, phone: e.target.value })}
-                        icon={<Phone className="w-4 h-4" />}
-                        placeholder="+1 (555) 000-0000"
+                        onChange={(val) => {
+                          setCustomerInfo((prev) => ({ ...prev, phone: val }));
+                          setPhoneStatus('idle');
+                          clearFieldError('phone');
+                        }}
+                        onBlur={() => {
+                          if (customerInfo.phone.trim()) {
+                            handleCheckPhoneAvailability(customerInfo.phone);
+                          }
+                        }}
+                        checking={isCheckingPhone}
+                        availabilityStatus={phoneStatus}
+                        error={errors.phone}
                       />
 
-                      <ModernFloatingInput
-                        label="City"
-                        required
-                        value={customerInfo.city}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, city: e.target.value })}
-                        icon={<MapPin className="w-4 h-4" />}
-                        error={errors.city}
-                        placeholder="e.g. New York, London, Peshawar"
-                      />
+                      <div className="sm:col-span-2 pt-3 border-t border-slate-100">
+                        <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5 mb-3">
+                          <MapPin className="w-3.5 h-3.5 text-slate-500" /> Location Details
+                        </h4>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <ModernCountrySelect
+                            label="Country / Region"
+                            countries={countriesList}
+                            selectedCode={selectedCountryCode}
+                            loading={loadingCountries}
+                            onSelect={(c) => {
+                              setSelectedCountryCode(c.code);
+                              setCustomerInfo((prev) => ({ ...prev, country: c.name, state: '', city: '' }));
+                              setCitiesList([]);
+                              fetchProvinces(c.code);
+                            }}
+                          />
 
-                      <div className="sm:col-span-2">
-                        <ModernFloatingInput
-                          label="Street Address"
-                          required
-                          value={customerInfo.address}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, address: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.address}
-                          placeholder="123 Cloud Avenue, Suite 400"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <ModernFloatingInput
-                          label="Postal / ZIP Code"
-                          required
-                          value={customerInfo.zip}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, zip: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.zip}
-                          placeholder="e.g. 10001 or 25000"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2 pt-2">
-                        <label className="flex items-start gap-3 cursor-pointer group select-none">
-                          <input
-                            type="checkbox"
-                            checked={customerInfo.termsAccepted}
-                            onChange={(e) => {
-                              setCustomerInfo({ ...customerInfo, termsAccepted: e.target.checked });
-                              if (e.target.checked && errors.termsAccepted) {
-                                const newErrors = { ...errors };
-                                delete newErrors.termsAccepted;
-                                setErrors(newErrors);
+                          <ModernStateSelect
+                            label="State / Province"
+                            states={provincesList}
+                            selectedState={customerInfo.state}
+                            loading={loadingProvinces}
+                            placeholder="Select State / Province..."
+                            onSelect={(name, obj) => {
+                              setCustomerInfo((prev) => ({ ...prev, state: name, city: '' }));
+                              setCitiesList([]);
+                              if (obj?.id) {
+                                fetchCities(obj.id, obj.countryCode || selectedCountryCode, obj.code);
                               }
                             }}
-                            className="mt-0.5 w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
                           />
-                          <span className="text-slate-600 text-xs font-medium leading-relaxed">
-                            I agree to the{' '}
-                            <a
-                              href="/terms"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:text-blue-700 underline font-semibold"
-                            >
-                              Terms and Conditions
-                            </a>
-                            ,{' '}
-                            <a
-                              href="/privacy"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:text-blue-700 underline font-semibold"
-                            >
-                              Privacy Policy
-                            </a>
-                            , and{' '}
-                            <a
-                              href="/refund-policy"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:text-blue-700 underline font-semibold"
-                            >
-                              Refund Policy
-                            </a>
-                          </span>
-                        </label>
-                        {errors.termsAccepted && (
-                          <p className="text-red-500 text-[10px] font-bold mt-1.5 flex items-center gap-1">
-                            <span className="w-1 h-1 rounded-full bg-red-500 inline-block" />
-                            {errors.termsAccepted}
-                          </p>
-                        )}
+
+                          <div>
+                            <ModernCitySelect
+                              label="City *"
+                              cities={citiesList}
+                              selectedCity={customerInfo.city}
+                              loading={loadingCities}
+                              placeholder="Select or enter city..."
+                              onSelect={(name) => {
+                                setCustomerInfo((prev) => ({ ...prev, city: name }));
+                                clearFieldError('city');
+                              }}
+                            />
+                            {errors.city && <p className="text-red-500 text-[10px] font-bold mt-1">{errors.city}</p>}
+                          </div>
+
+                          <ModernFloatingInput
+                            label="Postal / ZIP Code"
+                            required
+                            value={customerInfo.zip}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, zip: e.target.value });
+                              clearFieldError('zip');
+                            }}
+                            icon={<MapPin className="w-4 h-4" />}
+                            error={errors.zip}
+                            placeholder="e.g. 10001 or 25000"
+                          />
+
+                          <div className="sm:col-span-2">
+                            <ModernFloatingInput
+                              label="Street Address"
+                              required
+                              value={customerInfo.address}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, address: e.target.value });
+                                clearFieldError('address');
+                              }}
+                              icon={<MapPin className="w-4 h-4" />}
+                              error={errors.address}
+                              placeholder="123 Cloud Avenue, Suite 400"
+                            />
+                          </div>
+                        </div>
                       </div>
                     </div>
 
@@ -627,12 +1197,7 @@ export default function Checkout() {
                       </button>
                       <button
                         onClick={nextStep}
-                        disabled={!customerInfo.termsAccepted}
-                        className={`px-6 py-3.5 rounded-full font-extrabold text-xs uppercase tracking-wider transition-all ${
-                          customerInfo.termsAccepted
-                            ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-500/20 cursor-pointer active:scale-95'
-                            : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
-                        }`}
+                        className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all"
                       >
                         Continue to Order Review
                       </button>
@@ -644,198 +1209,457 @@ export default function Checkout() {
                   <div className="space-y-6">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-4">
                       <div>
-                        <h2 className="text-xl font-extrabold text-slate-950 tracking-tight">1. Create Account & Billing Details</h2>
-                        <p className="text-xs text-slate-500 mt-1">Set up your credentials to manage your server dashboard after payment.</p>
+                        <h2 className="text-xl font-extrabold text-slate-950 tracking-tight">
+                          {guestAuthMode === 'existing_login'
+                            ? '1. Sign In to Your Existing Account'
+                            : guestAuthMode === 'verify_otp'
+                            ? '1. Verify Your Email Address'
+                            : '1. Create Account & Billing Details'}
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {guestAuthMode === 'existing_login'
+                            ? 'This email is already registered on ATC Cloud. Sign in below to continue checkout without losing your cart.'
+                            : guestAuthMode === 'verify_otp'
+                            ? 'Enter the 6-digit verification code sent to your inbox to activate your account and proceed to review.'
+                            : 'Set up your credentials to manage your server dashboard after payment.'}
+                        </p>
                       </div>
-                      <button
-                        onClick={() => navigate('/login?redirect=/checkout', { state: { returnTo: '/checkout', configurationOrder: orderData } })}
-                        className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors self-start sm:self-auto"
-                      >
-                        Already have an account? Log in
-                      </button>
+                      {guestAuthMode === 'register' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExistingAccountInfo({ email: customerInfo.email.trim().toLowerCase(), provider: 'LOCAL' });
+                            setGuestAuthMode('existing_login');
+                            setAuthStepError('');
+                            setAuthStepInfo('');
+                          }}
+                          className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors self-start sm:self-auto cursor-pointer"
+                        >
+                          Already have an account? Log in
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGuestAuthMode('register');
+                            setExistingAccountInfo(null);
+                            setAuthStepError('');
+                            setAuthStepInfo('');
+                          }}
+                          className="text-xs font-bold text-blue-600 hover:text-blue-700 transition-colors self-start sm:self-auto cursor-pointer"
+                        >
+                          Use a different email
+                        </button>
+                      )}
                     </div>
 
-                    {/* Account Setup Fields */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-1">
-                      <ModernFloatingInput
-                        label="First Name"
-                        required
-                        value={customerInfo.firstName}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, firstName: e.target.value })}
-                        icon={<User className="w-4 h-4" />}
-                        error={errors.firstName}
-                        placeholder="Alex"
-                      />
+                    {authStepError && (
+                      <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium">
+                        {authStepError}
+                      </div>
+                    )}
 
-                      <ModernFloatingInput
-                        label="Last Name"
-                        required
-                        value={customerInfo.lastName}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, lastName: e.target.value })}
-                        icon={<User className="w-4 h-4" />}
-                        error={errors.lastName}
-                        placeholder="Morgan"
-                      />
+                    {authStepInfo && (
+                      <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-medium">
+                        {authStepInfo}
+                      </div>
+                    )}
 
-                      <ModernFloatingInput
-                        label="Email Address (Username)"
-                        type="email"
-                        required
-                        value={customerInfo.email}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, email: e.target.value })}
-                        icon={<Mail className="w-4 h-4" />}
-                        error={errors.email}
-                        placeholder="alex.morgan@company.com"
-                      />
+                    {guestAuthMode === 'existing_login' ? (
+                      <div className="space-y-4">
+                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs leading-relaxed">
+                          <p className="font-bold">Account already registered</p>
+                          <p className="mt-1">
+                            An ATC Cloud account already exists for <strong>{existingAccountInfo?.email || customerInfo.email}</strong>. You don&apos;t need to create a new account — sign in below and your VPS configuration will stay right here.
+                          </p>
+                        </div>
 
-                      <ModernFloatingInput
-                        label="Phone Number"
-                        type="tel"
-                        required
-                        value={customerInfo.phone}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, phone: e.target.value })}
-                        icon={<Phone className="w-4 h-4" />}
-                        error={errors.phone}
-                        placeholder="+1 (555) 000-0000"
-                      />
+                        {existingAccountInfo?.provider === 'GOOGLE' ? (
+                          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-3">
+                            <p className="text-slate-700 font-medium">
+                              This account uses <strong>Google Sign-In</strong>. Continue with Google to sign in and return to checkout.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => navigate('/login?redirect=/checkout', { state: { returnTo: '/checkout', configurationOrder: orderData } })}
+                              className="px-5 py-2.5 rounded-full bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition-all cursor-pointer"
+                            >
+                              Continue to Google Sign-In →
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="space-y-4">
+                            <ModernFloatingInput
+                              label="Email Address"
+                              type="email"
+                              required
+                              value={existingAccountInfo?.email || customerInfo.email}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setCustomerInfo({ ...customerInfo, email: val });
+                                setExistingAccountInfo((prev) => ({ ...(prev || {}), email: val }));
+                                setAuthStepError('');
+                              }}
+                              icon={<Mail className="w-4 h-4" />}
+                              placeholder="name@company.com"
+                            />
 
-                      <ModernFloatingInput
-                        label="Create Password"
-                        type={showGuestPassword ? "text" : "password"}
-                        required
-                        value={customerInfo.password}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, password: e.target.value })}
-                        icon={<Lock className="w-4 h-4" />}
-                        rightElement={
+                            <ModernFloatingInput
+                              label="Account Password"
+                              type={showGuestPassword ? 'text' : 'password'}
+                              required
+                              value={inlineLoginPassword}
+                              onChange={(e) => {
+                                setInlineLoginPassword(e.target.value);
+                                setAuthStepError('');
+                              }}
+                              icon={<Lock className="w-4 h-4" />}
+                              rightElement={
+                                <button
+                                  type="button"
+                                  onClick={() => setShowGuestPassword(!showGuestPassword)}
+                                  className="text-slate-400 hover:text-slate-600 focus:outline-none"
+                                >
+                                  {showGuestPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              }
+                              placeholder="Enter your password"
+                            />
+
+                            <div className="flex items-center justify-between text-[11px]">
+                              <a href="/forgot-password" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline font-semibold">
+                                Forgot password?
+                              </a>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="pt-6 flex justify-between items-center border-t border-slate-100">
+                          <button type="button" onClick={prevStep} className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors">
+                            ← Back to Configuration
+                          </button>
+                          {existingAccountInfo?.provider !== 'GOOGLE' && (
+                            <button
+                              type="button"
+                              onClick={handleInlineLogin}
+                              disabled={isSubmittingAuth}
+                              className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                            >
+                              {isSubmittingAuth ? (
+                                <>
+                                  <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                  <span>Signing In...</span>
+                                </>
+                              ) : (
+                                <span>Sign In &amp; Continue</span>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : guestAuthMode === 'verify_otp' ? (
+                      <div className="space-y-4">
+                        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs leading-relaxed">
+                          <p className="font-bold">Verification code sent!</p>
+                          <p className="mt-1">
+                            We sent a 6-digit security code to <strong>{customerInfo.email.trim().toLowerCase()}</strong>. Enter it below to verify your account and proceed to Order Review.
+                          </p>
+                        </div>
+
+                        <ModernFloatingInput
+                          label="6-Digit Verification Code"
+                          required
+                          value={inlineOtpCode}
+                          onChange={(e) => {
+                            setInlineOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                            setAuthStepError('');
+                          }}
+                          maxLength={6}
+                          icon={<Lock className="w-4 h-4" />}
+                          placeholder="123456"
+                          className="font-mono tracking-[0.35em] text-center"
+                        />
+
+                        <div className="flex items-center justify-between text-xs">
                           <button
                             type="button"
-                            onClick={() => setShowGuestPassword(!showGuestPassword)}
-                            className="text-slate-400 hover:text-slate-600 focus:outline-none"
+                            onClick={handleResendInlineOtp}
+                            disabled={isSubmittingAuth}
+                            className="text-blue-600 hover:underline font-semibold disabled:opacity-50 cursor-pointer"
                           >
-                            {showGuestPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            Didn&apos;t receive a code? Resend code
                           </button>
-                        }
-                        error={errors.password}
-                        placeholder="••••••••••••"
-                      />
+                        </div>
 
-                      <ModernFloatingInput
-                        label="Confirm Password"
-                        type={showGuestPassword ? "text" : "password"}
-                        required
-                        value={customerInfo.confirmPassword}
-                        onChange={(e) => setCustomerInfo({ ...customerInfo, confirmPassword: e.target.value })}
-                        icon={<Lock className="w-4 h-4" />}
-                        error={errors.confirmPassword}
-                        placeholder="••••••••••••"
-                      />
-
-                      <div className="pt-2 border-t border-slate-100">
-                        <ModernFloatingInput
-                          label="City"
-                          required
-                          value={customerInfo.city}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, city: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.city}
-                          placeholder="Chicago"
-                        />
+                        <div className="pt-6 flex justify-between items-center border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setGuestAuthMode('register');
+                              setAuthStepError('');
+                            }}
+                            className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors"
+                          >
+                            ← Back to Details
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleInlineVerifyOtp}
+                            disabled={isSubmittingAuth || inlineOtpCode.length !== 6}
+                            className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                          >
+                            {isSubmittingAuth ? (
+                              <>
+                                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                <span>Verifying...</span>
+                              </>
+                            ) : (
+                              <span>Verify &amp; Continue to Order Review</span>
+                            )}
+                          </button>
+                        </div>
                       </div>
-
-                      <div className="pt-2 border-t border-slate-100">
-                        <ModernFloatingInput
-                          label="Postal / ZIP Code"
-                          required
-                          value={customerInfo.zip}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, zip: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.zip}
-                          placeholder="60007"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <ModernFloatingInput
-                          label="Street Address"
-                          required
-                          value={customerInfo.address}
-                          onChange={(e) => setCustomerInfo({ ...customerInfo, address: e.target.value })}
-                          icon={<MapPin className="w-4 h-4" />}
-                          error={errors.address}
-                          placeholder="123 Main St, Suite 100"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2 pt-2">
-                        <label className="flex items-start gap-3 cursor-pointer group select-none">
-                          <input
-                            type="checkbox"
-                            checked={customerInfo.termsAccepted}
+                    ) : (
+                      <>
+                        {/* Account Setup Fields */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-1">
+                          <ModernFloatingInput
+                            label="First Name"
+                            required
+                            value={customerInfo.firstName}
                             onChange={(e) => {
-                              setCustomerInfo({ ...customerInfo, termsAccepted: e.target.checked });
-                              if (e.target.checked && errors.termsAccepted) {
-                                const newErrors = { ...errors };
-                                delete newErrors.termsAccepted;
-                                setErrors(newErrors);
+                              setCustomerInfo({ ...customerInfo, firstName: e.target.value });
+                              clearFieldError('firstName');
+                            }}
+                            icon={<User className="w-4 h-4" />}
+                            error={errors.firstName}
+                            placeholder="Alex"
+                          />
+
+                          <ModernFloatingInput
+                            label="Last Name"
+                            required
+                            value={customerInfo.lastName}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, lastName: e.target.value });
+                              clearFieldError('lastName');
+                            }}
+                            icon={<User className="w-4 h-4" />}
+                            error={errors.lastName}
+                            placeholder="Morgan"
+                          />
+
+                          <div
+                            onBlur={() => {
+                              if (customerInfo.email.trim() && EMAIL_REGEX.test(customerInfo.email.trim())) {
+                                handleCheckEmailExists(customerInfo.email);
                               }
                             }}
-                            className="mt-0.5 w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500 cursor-pointer"
-                          />
-                          <span className="text-slate-600 text-xs font-medium leading-relaxed">
-                            I agree to the{' '}
-                            <a
-                              href="/terms"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:text-blue-700 underline font-semibold"
-                            >
-                              Terms and Conditions
-                            </a>
-                            ,{' '}
-                            <a
-                              href="/privacy"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:text-blue-700 underline font-semibold"
-                            >
-                              Privacy Policy
-                            </a>
-                            , and{' '}
-                            <a
-                              href="/refund-policy"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-blue-600 hover:text-blue-700 underline font-semibold"
-                            >
-                              Refund Policy
-                            </a>
-                          </span>
-                        </label>
-                        {errors.termsAccepted && (
-                          <p className="text-red-500 text-[10px] font-bold mt-1.5 flex items-center gap-1">
-                            <span className="w-1 h-1 rounded-full bg-red-500 inline-block" />
-                            {errors.termsAccepted}
-                          </p>
-                        )}
-                      </div>
-                    </div>
+                          >
+                            <ModernFloatingInput
+                              label="Email Address (Username)"
+                              type="email"
+                              required
+                              value={customerInfo.email}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, email: e.target.value });
+                                clearFieldError('email');
+                                setAuthStepError('');
+                              }}
+                              icon={<Mail className="w-4 h-4" />}
+                              error={errors.email}
+                              placeholder="alex.morgan@company.com"
+                            />
+                            {isCheckingEmail && (
+                              <p className="text-[10px] text-slate-400 font-medium mt-1">Checking email availability...</p>
+                            )}
+                          </div>
 
-                    <div className="pt-6 flex justify-between items-center border-t border-slate-100">
-                      <button onClick={prevStep} className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors">
-                        ← Back to Configuration
-                      </button>
-                      <button
-                        onClick={nextStep}
-                        disabled={!customerInfo.termsAccepted}
-                        className={`px-6 py-3.5 rounded-full font-extrabold text-xs uppercase tracking-wider transition-all ${
-                          customerInfo.termsAccepted
-                            ? 'bg-blue-600 hover:bg-blue-700 text-white shadow-lg shadow-blue-500/20 cursor-pointer active:scale-95'
-                            : 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none'
-                        }`}
-                      >
-                        Continue to Order Review
-                      </button>
-                    </div>
+                          <ModernPhoneInput
+                            label="Phone Number"
+                            required
+                            countries={countriesList}
+                            loadingCountries={loadingCountries}
+                            defaultCountryCode={selectedCountryCode}
+                            value={customerInfo.phone}
+                            onChange={(val) => {
+                              setCustomerInfo((prev) => ({ ...prev, phone: val }));
+                              setPhoneStatus('idle');
+                              clearFieldError('phone');
+                            }}
+                            onBlur={() => {
+                              if (customerInfo.phone.trim()) {
+                                handleCheckPhoneAvailability(customerInfo.phone);
+                              }
+                            }}
+                            checking={isCheckingPhone}
+                            availabilityStatus={phoneStatus}
+                            error={errors.phone}
+                          />
+
+                          <div>
+                            <ModernFloatingInput
+                              label="Create Password"
+                              type={showGuestPassword ? "text" : "password"}
+                              required
+                              value={customerInfo.password}
+                              onChange={(e) => {
+                                setCustomerInfo({ ...customerInfo, password: e.target.value });
+                                clearFieldError('password');
+                              }}
+                              icon={<Lock className="w-4 h-4" />}
+                              rightElement={
+                                <button
+                                  type="button"
+                                  onClick={() => setShowGuestPassword(!showGuestPassword)}
+                                  className="text-slate-400 hover:text-slate-600 focus:outline-none"
+                                >
+                                  {showGuestPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                                </button>
+                              }
+                              error={errors.password}
+                              placeholder="••••••••••••"
+                            />
+                            {!errors.password && (
+                              <p className="text-[10px] text-slate-400 mt-1">
+                                Min 8 chars: uppercase, lowercase, number &amp; special character (e.g. Pass@123)
+                              </p>
+                            )}
+                          </div>
+
+                          <ModernFloatingInput
+                            label="Confirm Password"
+                            type={showGuestPassword ? "text" : "password"}
+                            required
+                            value={customerInfo.confirmPassword}
+                            onChange={(e) => {
+                              setCustomerInfo({ ...customerInfo, confirmPassword: e.target.value });
+                              clearFieldError('confirmPassword');
+                            }}
+                            icon={<Lock className="w-4 h-4" />}
+                            error={errors.confirmPassword}
+                            placeholder="••••••••••••"
+                          />
+
+                          <div className="sm:col-span-2 pt-3 border-t border-slate-100">
+                            <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5 mb-3">
+                              <MapPin className="w-3.5 h-3.5 text-slate-500" /> Location Details
+                            </h4>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                              <ModernCountrySelect
+                                label="Country / Region"
+                                countries={countriesList}
+                                selectedCode={selectedCountryCode}
+                                loading={loadingCountries}
+                                onSelect={(c) => {
+                                  setSelectedCountryCode(c.code);
+                                  setCustomerInfo((prev) => ({ ...prev, country: c.name, state: '', city: '' }));
+                                  setCitiesList([]);
+                                  fetchProvinces(c.code);
+                                }}
+                              />
+
+                              <ModernStateSelect
+                                label="State / Province"
+                                states={provincesList}
+                                selectedState={customerInfo.state}
+                                loading={loadingProvinces}
+                                placeholder="Select State / Province..."
+                                onSelect={(name, obj) => {
+                                  setCustomerInfo((prev) => ({ ...prev, state: name, city: '' }));
+                                  setCitiesList([]);
+                                  if (obj?.id) {
+                                    fetchCities(obj.id, obj.countryCode || selectedCountryCode, obj.code);
+                                  }
+                                }}
+                              />
+
+                              <div>
+                                <ModernCitySelect
+                                  label="City *"
+                                  cities={citiesList}
+                                  selectedCity={customerInfo.city}
+                                  loading={loadingCities}
+                                  placeholder="Select or enter city..."
+                                  onSelect={(name) => {
+                                    setCustomerInfo((prev) => ({ ...prev, city: name }));
+                                    clearFieldError('city');
+                                  }}
+                                />
+                                {errors.city && <p className="text-red-500 text-[10px] font-bold mt-1">{errors.city}</p>}
+                              </div>
+
+                              <ModernFloatingInput
+                                label="Postal / ZIP Code"
+                                required
+                                value={customerInfo.zip}
+                                onChange={(e) => {
+                                  setCustomerInfo({ ...customerInfo, zip: e.target.value });
+                                  clearFieldError('zip');
+                                }}
+                                icon={<MapPin className="w-4 h-4" />}
+                                error={errors.zip}
+                                placeholder="60007"
+                              />
+
+                              <div className="sm:col-span-2">
+                                <ModernFloatingInput
+                                  label="Street Address"
+                                  required
+                                  value={customerInfo.address}
+                                  onChange={(e) => {
+                                    setCustomerInfo({ ...customerInfo, address: e.target.value });
+                                    clearFieldError('address');
+                                  }}
+                                  icon={<MapPin className="w-4 h-4" />}
+                                  error={errors.address}
+                                  placeholder="123 Main St, Suite 100"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="sm:col-span-2 pt-2">
+                            <label className="flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={customerInfo.termsAccepted}
+                                onChange={(e) => {
+                                  setCustomerInfo({ ...customerInfo, termsAccepted: e.target.checked });
+                                  clearFieldError('termsAccepted');
+                                }}
+                                className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
+                              />
+                              <span className="text-slate-600 text-xs font-medium">
+                                I agree to the <a href="/Terms&Conditions" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Terms and Conditions</a>, <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Privacy Policy</a>, and <a href="/refund-policy" target="_blank" rel="noopener noreferrer" className="text-blue-600 underline font-semibold">Refund Policy</a>
+                              </span>
+                            </label>
+                            {errors.termsAccepted && <p className="text-red-500 text-[10px] font-bold mt-1">{errors.termsAccepted}</p>}
+                          </div>
+                        </div>
+
+                        <div className="pt-6 flex justify-between items-center border-t border-slate-100">
+                          <button type="button" onClick={prevStep} className="text-xs font-bold text-slate-500 hover:text-slate-900 transition-colors">
+                            ← Back to Configuration
+                          </button>
+                          <button
+                            type="button"
+                            onClick={nextStep}
+                            disabled={isSubmittingAuth || isCheckingEmail}
+                            className="px-6 py-3.5 rounded-full bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider shadow-lg shadow-blue-500/20 transition-all disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                          >
+                            {isSubmittingAuth ? (
+                              <>
+                                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                <span>Creating Account...</span>
+                              </>
+                            ) : (
+                              <span>Continue to Order Review</span>
+                            )}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -974,7 +1798,7 @@ export default function Checkout() {
                   >
                     <span className="text-lg">💳</span>
                     <span className="font-extrabold">Credit / Debit Card</span>
-                    <span className="text-[10px] text-slate-400 font-medium">Visa / Mastercard / Amex (1.5% Fee)</span>
+                    <span className="text-[10px] text-slate-400 font-medium">Visa / Mastercard / Amex (3.5% Fee)</span>
                   </button>
 
                   <button
@@ -995,7 +1819,12 @@ export default function Checkout() {
                 {/* 1. CREDIT / DEBIT CARD PANEL */}
                 {paymentMethod === 'card' && (
                   <div className="space-y-4 text-xs pt-2">
-                    {savedPaymentMethod && useSavedCard ? (
+                    {stripeConfigError && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium">
+                        {stripeConfigError}
+                      </div>
+                    )}
+                    {savedPaymentMethod?.isStripeBacked && useSavedCard ? (
                       /* Saved Card on File Banner */
                       <div className="p-4 rounded-2xl bg-gradient-to-r from-blue-50/90 to-indigo-50/90 border-2 border-blue-600 space-y-2.5">
                         <div className="flex items-center justify-between">
@@ -1017,7 +1846,7 @@ export default function Checkout() {
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-600">
-                          Your saved card on file will be charged directly for this cloud instance order.
+                          Your saved Stripe card on file will be charged securely for this cloud instance order.
                         </p>
                         <button
                           type="button"
@@ -1029,7 +1858,7 @@ export default function Checkout() {
                       </div>
                     ) : (
                       <>
-                        {savedPaymentMethod && (
+                        {savedPaymentMethod?.isStripeBacked && (
                           <div className="flex items-center justify-between pb-1">
                             <button
                               type="button"
@@ -1045,90 +1874,171 @@ export default function Checkout() {
                             label="Cardholder Name"
                             required
                             value={cardDetails.name}
-                            onChange={(e) => setCardDetails({ ...cardDetails, name: e.target.value })}
+                            onChange={(e) => {
+                              setCardDetails({ ...cardDetails, name: e.target.value });
+                              clearFieldError('cardName');
+                            }}
                             icon={<User className="w-4 h-4" />}
                             error={errors.cardName}
                             placeholder="e.g. Alex Morgan"
                           />
 
-                          {/* Row 1: Card number (6 cols), Expiration (3 cols), Security code (3 cols) */}
+                          {/* Row 1: Stripe CardNumberElement (6 cols), CardExpiryElement (3 cols), CardCvcElement (3 cols) */}
                           <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                             {/* Card Number */}
                             <div className="md:col-span-6">
-                              <ModernFloatingInput
-                                label="Card Number"
-                                required
-                                value={cardDetails.number}
-                                onChange={(e) => handleCardNumberChange(e.target.value)}
-                                maxLength={19}
-                                icon={<CreditCard className="w-4 h-4" />}
-                                error={errors.cardNumber}
-                                placeholder="4242 •••• •••• 4242"
-                                className="font-mono tracking-wider pr-28"
-                                rightElement={
-                                  <div className="flex items-center gap-1 select-none pointer-events-none">
-                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border transition-all ${
-                                      selectedCardBrand === 'Visa'
-                                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 opacity-60'
-                                    }`}>
-                                      VISA
-                                    </span>
-                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border transition-all ${
-                                      selectedCardBrand === 'Mastercard'
-                                        ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
-                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 opacity-60'
-                                    }`}>
-                                      MC
-                                    </span>
-                                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border transition-all ${
-                                      selectedCardBrand === 'American Express'
-                                        ? 'bg-sky-500 text-white border-sky-500 shadow-xs'
-                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 opacity-60'
-                                    }`}>
-                                      AMEX
-                                    </span>
-                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 opacity-60">
-                                      DISC
-                                    </span>
-                                  </div>
-                                }
-                              />
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
+                                Card Number <span className="text-red-500">*</span>
+                              </label>
+                              <div
+                                className={`relative flex items-center rounded-xl border bg-white px-3.5 py-3 transition-all focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-600 ${
+                                  errors.cardNumber ? 'border-red-400' : 'border-slate-200'
+                                }`}
+                              >
+                                <CreditCard className="w-4 h-4 text-slate-400 mr-2.5 shrink-0" />
+                                <div className="flex-1 min-w-0 pr-24">
+                                  <CardNumberElement
+                                    options={{ ...STRIPE_ELEMENT_OPTIONS, showIcon: false }}
+                                    onChange={(e) => {
+                                      const brandMap: Record<string, 'Visa' | 'Mastercard' | 'American Express' | 'Discover' | ''> = {
+                                        visa: 'Visa',
+                                        mastercard: 'Mastercard',
+                                        amex: 'American Express',
+                                        discover: 'Discover',
+                                      };
+                                      setSelectedCardBrand(brandMap[e.brand] || '');
+                                      setStripeCardState((prev) => ({
+                                        ...prev,
+                                        numberComplete: e.complete,
+                                        numberError: e.error?.message || '',
+                                      }));
+                                      if (e.error?.message) {
+                                        setErrors((prev) => ({ ...prev, cardNumber: e.error!.message }));
+                                      } else {
+                                        setErrors((prev) => {
+                                          const next = { ...prev };
+                                          delete next.cardNumber;
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                  />
+                                </div>
+                                <div className="absolute right-2.5 flex items-center gap-1 select-none pointer-events-none">
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border transition-all ${
+                                    selectedCardBrand === 'Visa'
+                                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                                      : 'bg-slate-100 text-slate-400 border-slate-200 opacity-60'
+                                  }`}>
+                                    VISA
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border transition-all ${
+                                    selectedCardBrand === 'Mastercard'
+                                      ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                                      : 'bg-slate-100 text-slate-400 border-slate-200 opacity-60'
+                                  }`}>
+                                    MC
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border transition-all ${
+                                    selectedCardBrand === 'American Express'
+                                      ? 'bg-sky-500 text-white border-sky-500 shadow-xs'
+                                      : 'bg-slate-100 text-slate-400 border-slate-200 opacity-60'
+                                  }`}>
+                                    AMEX
+                                  </span>
+                                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-black tracking-tight border transition-all ${
+                                    selectedCardBrand === 'Discover'
+                                      ? 'bg-orange-500 text-white border-orange-500 shadow-xs'
+                                      : 'bg-slate-100 text-slate-400 border-slate-200 opacity-60'
+                                  }`}>
+                                    DISC
+                                  </span>
+                                </div>
+                              </div>
+                              {errors.cardNumber && (
+                                <p className="text-red-500 text-[10px] font-bold mt-1">{errors.cardNumber}</p>
+                              )}
                             </div>
 
                             {/* Expiration Date */}
                             <div className="md:col-span-3">
-                              <ModernFloatingInput
-                                label="Expiration Date"
-                                required
-                                value={cardDetails.expiry}
-                                onChange={(e) => handleExpiryChange(e.target.value)}
-                                maxLength={5}
-                                error={errors.cardExpiry}
-                                placeholder="MM / YY"
-                                className="font-mono"
-                              />
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
+                                Expiration Date <span className="text-red-500">*</span>
+                              </label>
+                              <div
+                                className={`rounded-xl border bg-white px-3.5 py-3 transition-all focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-600 ${
+                                  errors.cardExpiry ? 'border-red-400' : 'border-slate-200'
+                                }`}
+                              >
+                                <CardExpiryElement
+                                  options={STRIPE_ELEMENT_OPTIONS}
+                                  onChange={(e) => {
+                                    setStripeCardState((prev) => ({
+                                      ...prev,
+                                      expiryComplete: e.complete,
+                                      expiryError: e.error?.message || '',
+                                    }));
+                                    if (e.error?.message) {
+                                      setErrors((prev) => ({ ...prev, cardExpiry: e.error!.message }));
+                                    } else {
+                                      setErrors((prev) => {
+                                        const next = { ...prev };
+                                        delete next.cardExpiry;
+                                        return next;
+                                      });
+                                    }
+                                  }}
+                                />
+                              </div>
+                              {errors.cardExpiry && (
+                                <p className="text-red-500 text-[10px] font-bold mt-1">{errors.cardExpiry}</p>
+                              )}
                             </div>
 
                             {/* Security code */}
                             <div className="md:col-span-3">
-                              <ModernFloatingInput
-                                label="Security Code"
-                                type="password"
-                                required
-                                value={cardDetails.cvc}
-                                onChange={(e) => setCardDetails({ ...cardDetails, cvc: e.target.value.replace(/[^0-9]/g, '').slice(0, 4) })}
-                                maxLength={4}
-                                error={errors.cardCvc}
-                                placeholder="CVC"
-                                className="font-mono pr-12"
-                                rightElement={
-                                  <span className="text-slate-400 text-xs pointer-events-none select-none flex items-center gap-0.5 font-mono font-bold">
-                                    💳123
-                                  </span>
-                                }
-                              />
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1.5">
+                                Security Code <span className="text-red-500">*</span>
+                              </label>
+                              <div
+                                className={`relative rounded-xl border bg-white px-3.5 py-3 transition-all focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-600 ${
+                                  errors.cardCvc ? 'border-red-400' : 'border-slate-200'
+                                }`}
+                              >
+                                <div className="pr-8">
+                                  <CardCvcElement
+                                    options={STRIPE_ELEMENT_OPTIONS}
+                                    onChange={(e) => {
+                                      setStripeCardState((prev) => ({
+                                        ...prev,
+                                        cvcComplete: e.complete,
+                                        cvcError: e.error?.message || '',
+                                      }));
+                                      if (e.error?.message) {
+                                        setErrors((prev) => ({ ...prev, cardCvc: e.error!.message }));
+                                      } else {
+                                        setErrors((prev) => {
+                                          const next = { ...prev };
+                                          delete next.cardCvc;
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                  />
+                                </div>
+                                <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-[11px] pointer-events-none select-none font-mono font-bold">
+                                  CVC
+                                </span>
+                              </div>
+                              {errors.cardCvc && (
+                                <p className="text-red-500 text-[10px] font-bold mt-1">{errors.cardCvc}</p>
+                              )}
                             </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 pt-0.5">
+                            <Lock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>Secured by Stripe PCI-DSS Level 1 tokenization. Your raw card details never touch our servers.</span>
                           </div>
                         </div>
                       </>
@@ -1323,7 +2233,7 @@ export default function Checkout() {
                     </div>
                     {Number(paymentSuccessData.processingFee || 0) > 0 && (
                       <div className="flex justify-between border-b border-slate-200/60 pb-2">
-                        <span className="text-slate-500">Credit Card Fee (1.5%)</span>
+                        <span className="text-slate-500">Credit Card Fee (3.5%)</span>
                         <span className="font-bold text-slate-900">+${Number(paymentSuccessData.processingFee).toFixed(2)} USD</span>
                       </div>
                     )}
@@ -1349,8 +2259,19 @@ export default function Checkout() {
                     )}
                   </div>
 
-                  <div className="p-3 bg-blue-50 border border-blue-200/70 rounded-xl text-blue-900 text-[11px] leading-relaxed">
-                    📧 An official VAT invoice and payment confirmation has been dispatched to your email address.
+                  <div className="p-3 bg-blue-50 border border-blue-200/70 rounded-xl text-blue-900 text-[11px] leading-relaxed space-y-1">
+                    <div>📧 An official VAT invoice and payment confirmation has been dispatched to your email address.</div>
+                    <div>
+                      <span className="font-semibold">Link to Terms of Contract: </span>
+                      <a
+                        href="https://www.atechconsult.com/Terms&Conditions"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-blue-700 underline font-semibold break-all"
+                      >
+                        https://www.atechconsult.com/Terms&Conditions
+                      </a>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3 pt-2">
@@ -1453,7 +2374,7 @@ export default function Checkout() {
                 {isCardPayment && (
                   <div className="flex justify-between text-slate-600">
                     <span className="flex items-center gap-1 text-slate-700 font-medium">
-                      Credit Card Fee (1.5%):
+                      Credit Card Fee (3.5%):
                     </span>
                     <span className="font-semibold text-slate-900">+${cardFee.toFixed(2)}</span>
                   </div>
