@@ -38,15 +38,18 @@ function getCandidateSecrets() {
   const secrets = [
     process.env.PAYMENT_ENCRYPTION_KEY,
     process.env.JWT_SECRET,
-    'super_secret_atech_vps_key_2026',
-    'atech_vps_default_aes256_enc_key_32b!',
-    'atech_vps_default_jwt_secret_must_change',
   ].filter(Boolean);
+  if (secrets.length === 0) {
+    throw new Error('FATAL: PAYMENT_ENCRYPTION_KEY or JWT_SECRET must be configured in environment.');
+  }
   return [...new Set(secrets)];
 }
 
 function getPrimaryKey() {
-  const primarySecret = process.env.PAYMENT_ENCRYPTION_KEY || process.env.JWT_SECRET || 'super_secret_atech_vps_key_2026';
+  const primarySecret = process.env.PAYMENT_ENCRYPTION_KEY || process.env.JWT_SECRET;
+  if (!primarySecret) {
+    throw new Error('FATAL: PAYMENT_ENCRYPTION_KEY or JWT_SECRET must be configured in environment.');
+  }
   return crypto.createHash('sha256').update(String(primarySecret)).digest();
 }
 

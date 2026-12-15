@@ -23,7 +23,10 @@ import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phone
 import { recordTermsAcceptance } from '../services/billingPolicyService.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
-const JWT_SECRET = process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+const JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET) {
+  throw new Error('FATAL: JWT_SECRET environment variable must be configured.');
+}
 const JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || JWT_SECRET;
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || JWT_SECRET;
 const JWT_VERIFY_SECRET = process.env.JWT_VERIFY_SECRET || JWT_SECRET;

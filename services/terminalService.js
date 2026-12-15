@@ -380,7 +380,11 @@ async function handleTerminalConnection(ws, request, url) {
       return ws.close();
     }
 
-    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+    if (!secret) {
+      ws.send('\r\n\x1b[31m[ERROR] Server authentication secret is not configured.\x1b[0m\r\n');
+      return ws.close();
+    }
     let decoded;
     try {
       decoded = jwt.verify(ticket, secret);

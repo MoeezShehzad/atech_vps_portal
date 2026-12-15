@@ -566,16 +566,15 @@ export async function deployVM(req, res) {
       });
     }
 
-    // Specs calculation — enforce subscription plan limits for TRIAL accounts and hardware max bounds
-    const isTrialSub = subscription.status === 'TRIAL';
-    const maxAllowedCpu = isTrialSub ? (subscription.plan?.cpuCores || 2) : 32;
-    const maxAllowedRam = isTrialSub ? (subscription.plan?.ramGb || 2) : 128;
-    const maxAllowedStorage = isTrialSub ? (subscription.plan?.storageGb || 120) : 2000;
+    // Specs calculation — STRICTLY enforce paid/trial subscription plan limits so a basic plan cannot deploy oversized VMs
+    const maxAllowedCpu = Math.max(1, Number(subscription.plan?.cpuCores || plan.cpuCores || 2));
+    const maxAllowedRam = Math.max(1, Number(subscription.plan?.ramGb || plan.ramGb || 2));
+    const maxAllowedStorage = Math.max(20, Number(subscription.plan?.storageGb || plan.storageGb || 100));
 
-    const finalCpu = Math.max(1, Math.min(maxAllowedCpu, customCpu ? Number(customCpu) : (subscription.plan?.cpuCores || plan.cpuCores)));
-    const finalRam = Math.max(1, Math.min(maxAllowedRam, customRam ? Number(customRam) : (subscription.plan?.ramGb || plan.ramGb)));
-    // Primary OS Root Storage defaults to 100 GB SSD across all packages; secondary block storage is provisioned separately
-    const finalStorage = Math.max(10, Math.min(maxAllowedStorage, customStorage ? Number(customStorage) : 100));
+    const finalCpu = Math.max(1, Math.min(maxAllowedCpu, customCpu ? Number(customCpu) : maxAllowedCpu));
+    const finalRam = Math.max(1, Math.min(maxAllowedRam, customRam ? Number(customRam) : maxAllowedRam));
+    // Primary OS Root Storage defaults to 100 GB SSD (capped at plan storageGb); secondary block storage is provisioned separately
+    const finalStorage = Math.max(10, Math.min(maxAllowedStorage, customStorage ? Number(customStorage) : Math.min(100, maxAllowedStorage)));
 
     const pricing = calculateCustomPrice(plan, {
       cpuCores: finalCpu,
@@ -1653,7 +1652,10 @@ export async function getConsoleSession(req, res) {
       });
     }
 
-    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'access-secret';
+    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+    if (!secret) {
+      return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+    }
     const jwtTicket = jwt.sign(
       {
         userId,

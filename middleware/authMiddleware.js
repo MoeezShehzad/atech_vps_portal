@@ -10,7 +10,10 @@ export const authenticateToken = (req, res, next) => {
     return res.status(401).json({ error: 'Access token missing or malformed.' });
   }
 
-  const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+  const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+  if (!secret) {
+    return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+  }
 
   jwt.verify(token, secret, (err, decoded) => {
     if (err) {

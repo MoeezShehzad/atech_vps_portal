@@ -452,7 +452,10 @@ export async function getConsoleSession(req, res) {
 
     if (!site) return res.status(404).json({ error: 'Website container not found.' });
 
-    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'access-secret';
+    const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+    if (!secret) {
+      return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+    }
     const jwtTicket = jwt.sign(
       {
         userId,

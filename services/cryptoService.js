@@ -2,7 +2,10 @@ import crypto from 'crypto';
 
 // Reversible AES-256-GCM encryption for VM credentials at rest in the database.
 // Secret key derived from VM_ENCRYPTION_SECRET, JWT_SECRET, or fallback consistent hash.
-const SECRET_SEED = process.env.VM_ENCRYPTION_SECRET || process.env.JWT_SECRET || 'atc_cloud_super_secret_vm_key_2026';
+const SECRET_SEED = process.env.VM_ENCRYPTION_SECRET || process.env.JWT_SECRET;
+if (!SECRET_SEED) {
+  throw new Error('FATAL: VM_ENCRYPTION_SECRET or JWT_SECRET must be set in environment.');
+}
 const KEY = crypto.createHash('sha256').update(SECRET_SEED).digest(); // 32 bytes for aes-256
 const ALGO = 'aes-256-gcm';
 const PREFIX = '$enc$gcm$v1$';

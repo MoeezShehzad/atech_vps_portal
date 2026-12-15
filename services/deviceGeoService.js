@@ -29,8 +29,11 @@ const FAILED_LOCKOUT_MS = FAILED_LOCKOUT_MINUTES * 60 * 1000;
 const FAILED_ALERT_COOLDOWN_MS = FAILED_ALERT_COOLDOWN_MINUTES * 60 * 1000;
 const IP_THROTTLE_WINDOW_MS = IP_THROTTLE_WINDOW_MINUTES * 60 * 1000;
 
-const getActionJwtSecret = () =>
-  process.env.SECURITY_ACTION_SECRET || process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+const getActionJwtSecret = () => {
+  const secret = process.env.SECURITY_ACTION_SECRET || process.env.JWT_SECRET;
+  if (!secret) throw new Error('FATAL: SECURITY_ACTION_SECRET or JWT_SECRET must be configured.');
+  return secret;
+};
 
 // 24-hour in-memory Geo-IP cache so repeated lookups take 0ms
 const geoCache = new Map();

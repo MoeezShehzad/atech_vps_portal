@@ -158,7 +158,8 @@ router.post('/validate-coupon', async (req, res) => {
     if (!targetUserId && req.headers['authorization']) {
       try {
         const token = req.headers['authorization'].split(' ')[1];
-        const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || 'access-secret';
+        const secret = process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET;
+        if (!secret) throw new Error('JWT secret not configured');
         const decoded = jwt.verify(token, secret);
         targetUserId = Number(decoded.userId || decoded.id);
       } catch (_) {}

@@ -17,6 +17,10 @@ import {
   encryptSensitive,
 } from '../services/stripeService.js';
 import { sendInvoiceReceiptEmail, sendPaymentFailedEmail } from '../services/emailService.js';
+import { gracefulSuspendSubscription } from '../services/billingRetentionService.js';
+
+// In-process concurrency guard to prevent parallel double-spend requests on the same PaymentIntent
+const inFlightPaymentIntents = new Set();
 
 /**
  * Shared Server-Side Anti-Tampering Price Verification for Card Checkout
@@ -71,7 +75,8 @@ async function calculateCardOrderPricing({ planId, term = '1m', couponCode, subm
   const minAuthorizedPrice = Math.max(0.50, expectedTotal);
 
   const numericSubmitted = Number(submittedAmount);
-  if (!Number.isFinite(numericSubmitted) || numericSubmitted < (minAuthorizedPrice - 0.50)) {
+  // Security Fix: Require exact order total (only 1-cent rounding tolerance, never $0.50 slack)
+  if (!Number.isFinite(numericSubmitted) || numericSubmitted < Number((minAuthorizedPrice - 0.01).toFixed(2))) {
     const err = new Error('Order price validation failed. The submitted amount does not match the configured plan pricing.');
     err.statusCode = 400;
     err.isTampering = true;
@@ -79,7 +84,7 @@ async function calculateCardOrderPricing({ planId, term = '1m', couponCode, subm
     throw err;
   }
 
-  const authorizedAmount = Number(Math.max(0.50, numericSubmitted).toFixed(2));
+  const authorizedAmount = Number(Math.max(minAuthorizedPrice, numericSubmitted).toFixed(2));
 
   return {
     plan,
@@ -118,7 +123,6 @@ export async function createIntent(req, res) {
 
     const {
       amount,
-      currency = 'USD',
       planName,
       planId,
       term = '1m',
@@ -126,7 +130,13 @@ export async function createIntent(req, res) {
       useSavedMethod = false,
     } = req.body;
 
-    if (!amount || Number(amount) <= 0) {
+    // Security Fix #2: Always force USD server-side — reject any non-USD currency tampering
+    if (req.body.currency && String(req.body.currency).trim().toLowerCase() !== 'usd') {
+      return res.status(400).json({ success: false, error: 'Only USD currency is accepted.' });
+    }
+    const currency = 'usd';
+
+    if (!Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       return res.status(400).json({ success: false, error: 'Valid payment amount is required.' });
     }
 
@@ -271,25 +281,17 @@ export async function processCardPayment(req, res) {
       });
     }
 
-    // 1. Server-Side Anti-Tampering Price Verification
-    let pricing;
-    try {
-      pricing = await calculateCardOrderPricing({
-        planId,
-        term,
-        couponCode,
-        submittedAmount: amount,
+    // Concurrency Guard (#7): Prevent parallel requests with the same PaymentIntent ID
+    if (inFlightPaymentIntents.has(paymentIntentId)) {
+      return res.status(409).json({
+        success: false,
+        error: 'This payment is already being processed. Please wait a moment.',
       });
-    } catch (priceErr) {
-      if (priceErr.isTampering) {
-        console.warn(`[SECURITY ALERT] Price tampering attempt detected for User #${userId}: submitted $${amount}, required min $${priceErr.minAuthorizedPrice}`);
-      }
-      return res.status(priceErr.statusCode || 400).json({ success: false, error: priceErr.message });
     }
+    inFlightPaymentIntents.add(paymentIntentId);
 
-    const { plan, netSubtotal, couponDiscount, expectedFee, minAuthorizedPrice } = pricing;
-
-    // 2. Verify the real Stripe PaymentIntent directly with Stripe API
+    try {
+    // 1. Verify the real Stripe PaymentIntent FIRST directly with Stripe API
     const paymentIntent = await retrievePaymentIntent(paymentIntentId);
 
     if (!paymentIntent || paymentIntent.status !== 'succeeded') {
@@ -299,14 +301,47 @@ export async function processCardPayment(req, res) {
       });
     }
 
-    if (paymentIntent.metadata?.userId && String(paymentIntent.metadata.userId) !== String(userId)) {
-      return res.status(403).json({
+    // Security Fix #2: Strictly require USD currency on the verified Stripe PaymentIntent
+    if (String(paymentIntent.currency || '').toLowerCase() !== 'usd') {
+      return res.status(400).json({
         success: false,
-        error: 'PaymentIntent ownership mismatch.',
+        error: `Invalid payment currency (${paymentIntent.currency}). Only USD is accepted.`,
       });
     }
 
-    const minExpectedCents = Math.round((minAuthorizedPrice - 0.50) * 100);
+    // Security Fix #8: Mandatory ownership check — reject if metadata.userId is missing or mismatched
+    if (!paymentIntent.metadata?.userId || String(paymentIntent.metadata.userId) !== String(userId)) {
+      return res.status(403).json({
+        success: false,
+        error: 'PaymentIntent ownership verification failed.',
+      });
+    }
+
+    // Read planId, term, and couponCode from Stripe PaymentIntent metadata (trusted server-set values)
+    const effectivePlanId = paymentIntent.metadata.planId || planId;
+    const effectiveTerm = paymentIntent.metadata.term || term;
+    const effectiveCouponCode = paymentIntent.metadata.couponCode !== undefined ? paymentIntent.metadata.couponCode : couponCode;
+
+    // 2. Server-Side Anti-Tampering Price Verification
+    let pricing;
+    try {
+      pricing = await calculateCardOrderPricing({
+        planId: effectivePlanId,
+        term: effectiveTerm,
+        couponCode: effectiveCouponCode,
+        submittedAmount: Number((paymentIntent.amount_received || 0) / 100),
+      });
+    } catch (priceErr) {
+      if (priceErr.isTampering) {
+        console.warn(`[SECURITY ALERT] Price tampering attempt detected for User #${userId}: paid $${(paymentIntent.amount_received || 0) / 100}, required min $${priceErr.minAuthorizedPrice}`);
+      }
+      return res.status(priceErr.statusCode || 400).json({ success: false, error: priceErr.message });
+    }
+
+    const { plan, netSubtotal, couponDiscount, expectedFee, minAuthorizedPrice } = pricing;
+
+    // Exact cent check (1-cent rounding tolerance max, never $0.50 slack)
+    const minExpectedCents = Math.round(minAuthorizedPrice * 100) - 1;
     if ((paymentIntent.amount_received || 0) < minExpectedCents) {
       return res.status(400).json({
         success: false,
@@ -397,60 +432,81 @@ export async function processCardPayment(req, res) {
     const isYearly = term === '12m' || term === 'yearly';
     const durationDays = isYearly ? 365 : (term === '24m' ? 730 : 30);
     const now = new Date();
-    const subscription = await prisma.subscription.create({
-      data: {
-        userId,
-        planId: plan.planId,
-        status: 'ACTIVE',
-        startDate: now,
-        endDate: new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000),
-        monthlyPrice: isYearly ? Number((paidAmount / 12).toFixed(2)) : paidAmount,
-        currency: paidCurrency,
-      },
+    // Atomic Transaction (#7): Re-check transactionId with UPDLOCK/HOLDLOCK so 2 concurrent requests can NEVER create 2 subscriptions
+    const txResult = await prisma.$transaction(async (tx) => {
+      const lockedDup = await tx.$queryRawUnsafe(
+        `SELECT TOP 1 payment_id FROM [dbo].[Payments] WITH (UPDLOCK, HOLDLOCK) WHERE transaction_id = @P1`,
+        paymentIntent.id
+      );
+      if (Array.isArray(lockedDup) && lockedDup.length > 0) {
+        return { duplicate: true };
+      }
+
+      const sub = await tx.subscription.create({
+        data: {
+          userId,
+          planId: plan.planId,
+          status: 'ACTIVE',
+          startDate: now,
+          endDate: new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000),
+          monthlyPrice: isYearly ? Number((paidAmount / 12).toFixed(2)) : paidAmount,
+          currency: 'USD',
+        },
+      });
+
+      // Atomic conditional coupon increment (prevents exceeding maxUses under concurrency)
+      if (effectiveCouponCode) {
+        try {
+          await tx.$executeRawUnsafe(
+            `UPDATE [dbo].[Promo_Codes] SET times_used = times_used + 1
+             WHERE code = @P1 AND (max_uses IS NULL OR times_used < max_uses)`,
+            String(effectiveCouponCode).trim().toUpperCase()
+          );
+        } catch (_) {}
+      }
+
+      const invNum = `INV-${now.getFullYear()}-${String(sub.subscriptionId).padStart(4, '0')}`;
+      const inv = await tx.invoice.create({
+        data: {
+          userId,
+          subscriptionId: sub.subscriptionId,
+          invoiceNumber: invNum,
+          subtotal: netSubtotal, // Always server-computed, never req.body.subtotal
+          tax: 0,
+          discount: couponDiscount,
+          total: paidAmount,
+          currency: 'USD',
+          status: 'PAID',
+          issueDate: now,
+          paidDate: now,
+          dueDate: now,
+        },
+      });
+
+      await tx.payment.create({
+        data: {
+          userId,
+          invoiceId: inv.invoiceId,
+          paymentGateway: 'STRIPE_CARD',
+          transactionId: paymentIntent.id,
+          amount: paidAmount,
+          currency: 'USD',
+          status: 'COMPLETED',
+          paymentDate: now,
+        },
+      });
+
+      return { duplicate: false, subscription: sub, invoice: inv, invoiceNumber: invNum };
     });
 
-    // Increment coupon usage if used
-    if (couponCode) {
-      try {
-        await prisma.promoCode.update({
-          where: { code: String(couponCode).trim().toUpperCase() },
-          data: { timesUsed: { increment: 1 } },
-        });
-      } catch (_) {}
+    if (txResult.duplicate) {
+      return res.status(409).json({
+        success: false,
+        error: 'This payment has already been processed.',
+      });
     }
 
-    // 4. Create Official Invoice in Database
-    const invoiceNumber = `INV-${now.getFullYear()}-${String(subscription.subscriptionId).padStart(4, '0')}`;
-    const invoice = await prisma.invoice.create({
-      data: {
-        userId,
-        subscriptionId: subscription.subscriptionId,
-        invoiceNumber,
-        subtotal: Number(req.body.subtotal || netSubtotal),
-        tax: 0,
-        discount: couponDiscount,
-        total: paidAmount,
-        currency: paidCurrency,
-        status: 'PAID',
-        issueDate: now,
-        paidDate: now,
-        dueDate: now,
-      },
-    });
-
-    // 5. Record Payment
-    await prisma.payment.create({
-      data: {
-        userId,
-        invoiceId: invoice.invoiceId,
-        paymentGateway: 'STRIPE_CARD',
-        transactionId: paymentIntent.id,
-        amount: paidAmount,
-        currency: paidCurrency,
-        status: 'COMPLETED',
-        paymentDate: now,
-      },
-    });
+    const { subscription, invoiceNumber } = txResult;
 
     // 6. Log Financial Activity
     await prisma.activityLog.create({
@@ -458,7 +514,7 @@ export async function processCardPayment(req, res) {
         userId,
         action: 'PAYMENT_RECEIVED',
         status: 'SUCCESS',
-        details: `Payment of $${paidAmount.toFixed(2)} ${paidCurrency} processed via ${effectiveBrand} (•••• ${effectiveLast4}) for ${invoiceNumber}`,
+        details: `Payment of $${paidAmount.toFixed(2)} USD processed via ${effectiveBrand} (•••• ${effectiveLast4}) for ${invoiceNumber}`,
       },
     }).catch(() => {});
 
@@ -468,11 +524,11 @@ export async function processCardPayment(req, res) {
       fullName: req.user.fullName || effectiveCardName,
       invoiceNumber,
       amount: paidAmount,
-      subtotal: Number(req.body.subtotal || netSubtotal),
+      subtotal: netSubtotal,
       processingFee: expectedFee,
       tax: 0,
       planName: plan.name,
-      currency: paidCurrency,
+      currency: 'USD',
     }).catch((mailErr) => console.warn('[Invoice Receipt Email Warning]:', mailErr.message));
 
     return res.status(200).json({
@@ -483,12 +539,15 @@ export async function processCardPayment(req, res) {
       subscriptionId: subscription.subscriptionId,
       cardBrand: effectiveBrand,
       last4: effectiveLast4,
-      subtotal: Number(req.body.subtotal || netSubtotal),
+      subtotal: netSubtotal,
       processingFee: expectedFee,
       tax: 0,
       amount: paidAmount.toFixed(2),
-      currency: paidCurrency,
+      currency: 'USD',
     });
+    } finally {
+      inFlightPaymentIntents.delete(paymentIntentId);
+    }
   } catch (err) {
     console.error('[Card Payment Processing Error]:', err);
     return res.status(500).json({ success: false, error: err.message || 'Payment processing failed.' });
@@ -578,7 +637,8 @@ export async function processBankPayment(req, res) {
     }
 
     const minAuthorizedPrice = Math.max(0.50, Number((expectedSubtotal - couponDiscount).toFixed(2)));
-    if (Number(amount) < (minAuthorizedPrice - 0.50)) {
+    const numericBankAmount = Number(amount);
+    if (!Number.isFinite(numericBankAmount) || numericBankAmount < Number((minAuthorizedPrice - 0.01).toFixed(2))) {
       console.warn(`[SECURITY ALERT] Price tampering attempt detected for User #${userId} (Bank Transfer): submitted $${amount}, required min $${minAuthorizedPrice}`);
       return res.status(400).json({
         success: false,
@@ -820,6 +880,36 @@ export async function handleStripeWebhook(req, res) {
         }
       } catch (dbErr) {
         console.error('[Stripe Webhook DB Error]:', dbErr);
+      }
+      break;
+    }
+    case 'charge.dispute.created':
+    case 'charge.refunded': {
+      const obj = event.data.object;
+      const piId = obj.payment_intent || null;
+      const isDispute = event.type === 'charge.dispute.created';
+      console.warn(`[Stripe Webhook] ${event.type} received for PaymentIntent=${piId}`);
+      if (piId) {
+        try {
+          const paymentRecord = await prisma.payment.findFirst({
+            where: { transactionId: String(piId) },
+            include: { invoice: true },
+          });
+          if (paymentRecord) {
+            await prisma.payment.update({
+              where: { paymentId: paymentRecord.paymentId },
+              data: { status: isDispute ? 'DISPUTED' : 'REFUNDED' },
+            });
+            if (paymentRecord.invoice?.subscriptionId) {
+              await gracefulSuspendSubscription(paymentRecord.invoice.subscriptionId, {
+                reason: isDispute ? 'STRIPE_CHARGEBACK_DISPUTE' : 'STRIPE_CHARGE_REFUNDED',
+              });
+              console.warn(`[Stripe Webhook] Auto-suspended Subscription #${paymentRecord.invoice.subscriptionId} due to ${event.type}`);
+            }
+          }
+        } catch (dbErr) {
+          console.error(`[Stripe Webhook ${event.type} Error]:`, dbErr.message);
+        }
       }
       break;
     }

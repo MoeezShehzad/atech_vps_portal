@@ -440,6 +440,14 @@ export async function simulateSuspensionEndpoint(req, res) {
     const userId = req.user?.userId;
     const { subscriptionId } = req.body;
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+
+    // Security Fix: Admin-only endpoint — regular customers must NEVER suspend arbitrary subscriptions
+    const roles = Array.isArray(req.user?.roles) ? req.user.roles : [req.user?.role].filter(Boolean);
+    const isAdmin = roles.some((r) => String(r).toLowerCase().includes('admin') || String(r).toLowerCase() === 'superuser');
+    if (!isAdmin) {
+      return res.status(403).json({ error: 'Admin privileges required.' });
+    }
+
     if (!subscriptionId) return res.status(400).json({ error: 'subscriptionId is required' });
 
     const result = await gracefulSuspendSubscription(subscriptionId, {

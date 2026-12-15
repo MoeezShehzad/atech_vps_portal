@@ -554,7 +554,10 @@ export async function impersonateUser(req, res) {
       return res.status(404).json({ error: 'Target user not found' });
     }
 
-    const secret = process.env.JWT_SECRET || 'atc_cloud_default_jwt_secret_must_change';
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+      return res.status(500).json({ error: 'Server authentication secret is not configured.' });
+    }
     const userRolesList = targetUser.userRoles?.map((ur) => ur.role?.roleName).filter(Boolean) || ['Customer'];
     const primaryRole = userRolesList[0] || 'Customer';
 
@@ -1700,7 +1703,11 @@ export async function processAdminRefund(req, res) {
   try {
     const invoiceId = req.params.id ? Number(req.params.id) : req.body.invoiceId ? Number(req.body.invoiceId) : null;
     const paymentId = req.body.paymentId ? Number(req.body.paymentId) : null;
-    const { amount, reason = 'Administrative Refund' } = req.body;
+    const { amount, reason = 'requested_by_customer' } = req.body;
+    const VALID_STRIPE_REFUND_REASONS = new Set(['duplicate', 'fraudulent', 'requested_by_customer']);
+    const stripeRefundReason = VALID_STRIPE_REFUND_REASONS.has(String(reason))
+      ? String(reason)
+      : 'requested_by_customer';
 
     let targetInvoice = null;
     let targetPayment = null;
@@ -1725,7 +1732,21 @@ export async function processAdminRefund(req, res) {
       return res.status(404).json({ error: 'Invoice or payment record not found' });
     }
 
+    // SECURITY: Prevent double-refunding an already-refunded payment or invoice
+    if (
+      String(targetPayment?.status || '').toUpperCase() === 'REFUNDED' ||
+      String(targetInvoice?.status || '').toUpperCase() === 'REFUNDED'
+    ) {
+      return res.status(409).json({
+        error: 'This payment or invoice has already been refunded.',
+        code: 'ALREADY_REFUNDED',
+      });
+    }
+
     const refundAmount = amount ? Number(amount) : Number(targetPayment?.amount || targetInvoice?.total || 0);
+    if (!Number.isFinite(refundAmount) || refundAmount <= 0) {
+      return res.status(400).json({ error: 'Refund amount must be a valid positive number.' });
+    }
 
     // Call Stripe if there is a transaction ID
     let stripeRefundResult = null;
@@ -1733,7 +1754,7 @@ export async function processAdminRefund(req, res) {
       stripeRefundResult = await createStripeRefund({
         transactionId: targetPayment.transactionId,
         amount: refundAmount,
-        reason,
+        reason: stripeRefundReason,
       });
     }
 
