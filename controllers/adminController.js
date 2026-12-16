@@ -21,9 +21,26 @@ import {
   getBroadcastJobStatus as getJobStatus,
   listRecentBroadcasts,
   getBroadcastLovs,
-  resolveBroadcastRecipients,
+  previewRecipients,
+  getEngineStatus,
+  pauseEngine,
+  resumeEngine,
+  getThrottleSettings,
+  updateThrottleSettings,
+  DEFAULT_THROTTLE_SETTINGS,
+  runDeliverabilityHealthCheck,
+  getLastHealth,
+  sendBroadcastTestEmail,
+  pauseCampaign,
+  resumeCampaign,
+  cancelCampaign,
+  retryFailedRecipients,
+  listCampaignRecipients,
+  listSuppressions,
+  addSuppression,
+  removeSuppression,
 } from '../services/safeBroadcastService.js';
-import { queryEmailAuditLogs } from '../services/emailAuditService.js';
+import { queryEmailAuditLogs, exportEmailAuditLogsCsv, getEmailAuditStats } from '../services/emailAuditService.js';
 import { sanitizeInfrastructureError } from '../lib/errorSanitizer.js';
 import { apiCache } from '../services/cacheService.js';
 import { logVmEvent, extractClientIp } from '../services/auditLogService.js';
@@ -2098,6 +2115,23 @@ export async function adminUpdateSubscription(req, res) {
 // 3. SAFE BROADCAST NOTIFICATIONS (MAIL IP REPUTATION PROTECTED)
 // ==============================================================================
 
+function adminIdentity(req) {
+  return req.adminUser?.email || req.user?.email || 'admin';
+}
+
+async function logBroadcastActivity(req, action, details) {
+  try {
+    await prisma.activityLog.create({
+      data: {
+        userId: req.adminUser?.userId,
+        action,
+        status: 'SUCCESS',
+        details: String(details).slice(0, 1000),
+      },
+    });
+  } catch (_) {}
+}
+
 /**
  * GET /api/admin/broadcasts/lovs - Returns dropdown LOVs for Notification Composer
  */
@@ -2106,12 +2140,12 @@ export function getBroadcastMetadataLovs(req, res) {
 }
 
 /**
- * POST /api/admin/broadcasts/preview-recipients - Preview & search users by Country/State/Audience
+ * POST /api/admin/broadcasts/preview-recipients
+ * Count + 100-row sample + suppression count + delivery estimate (safe for 100k+ users)
  */
 export async function previewBroadcastRecipients(req, res) {
   try {
     const {
-      targetMode = 'ALL_MATCHING',
       targetAudience = 'ALL_USERS',
       country = '',
       state = '',
@@ -2119,7 +2153,7 @@ export async function previewBroadcastRecipients(req, res) {
       ignoreGeoOnSearch = false,
     } = req.body || {};
 
-    const users = await resolveBroadcastRecipients({
+    const preview = await previewRecipients({
       targetMode: 'ALL_MATCHING',
       targetAudience,
       country,
@@ -2128,11 +2162,7 @@ export async function previewBroadcastRecipients(req, res) {
       ignoreGeoOnSearch: Boolean(ignoreGeoOnSearch),
     });
 
-    return res.json({
-      success: true,
-      count: users.length,
-      users,
-    });
+    return res.json({ success: true, ...preview });
   } catch (error) {
     console.error('previewBroadcastRecipients error:', error);
     return res.status(500).json({ error: 'Failed to load matching recipients' });
@@ -2140,25 +2170,148 @@ export async function previewBroadcastRecipients(req, res) {
 }
 
 /**
- * GET /api/admin/broadcasts/email-logs - Persistent 8-month per-customer email audit log
+ * GET /api/admin/broadcasts/email-logs - Persistent 8-month per-customer email audit log (paged)
  */
 export async function getCustomerEmailAuditLogs(req, res) {
   try {
-    const { search, country, state, category, status, campaignId, limit = 100, offset = 0 } = req.query;
-    const result = await queryEmailAuditLogs({
-      search,
-      country,
-      state,
-      category,
-      status,
-      campaignId,
-      limit,
-      offset,
-    });
+    const { search, country, state, category, status, campaignId, dateFrom, dateTo, emailType, limit = 50, offset = 0 } = req.query;
+    const result = await queryEmailAuditLogs({ search, country, state, category, status, campaignId, dateFrom, dateTo, emailType, limit, offset });
     return res.json({ success: true, ...result });
   } catch (error) {
     console.error('getCustomerEmailAuditLogs error:', error);
     return res.status(500).json({ error: 'Failed to load customer email audit logs' });
+  }
+}
+
+/**
+ * GET /api/admin/broadcasts/email-logs/export - CSV export of the filtered log (max 50k rows)
+ */
+export async function exportCustomerEmailAuditLogs(req, res) {
+  try {
+    const { search, country, state, category, status, campaignId, dateFrom, dateTo, emailType } = req.query;
+    const { csv, count } = await exportEmailAuditLogsCsv({ search, country, state, category, status, campaignId, dateFrom, dateTo, emailType });
+    await logBroadcastActivity(req, 'ADMIN_EMAIL_LOG_EXPORT', `Exported ${count} email audit log rows`);
+    return res.json({ success: true, csv, count });
+  } catch (error) {
+    console.error('exportCustomerEmailAuditLogs error:', error);
+    return res.status(500).json({ error: 'Failed to export email logs' });
+  }
+}
+
+/**
+ * GET /api/admin/broadcasts/stats - delivery KPIs + 24h hourly chart
+ */
+export async function getBroadcastStats(req, res) {
+  try {
+    const stats = await getEmailAuditStats();
+    return res.json({ success: true, stats });
+  } catch (error) {
+    console.error('getBroadcastStats error:', error);
+    return res.status(500).json({ error: 'Failed to load email statistics' });
+  }
+}
+
+/**
+ * GET /api/admin/broadcasts/engine - live engine state, rate usage, queue, limits
+ */
+export async function getBroadcastEngineStatus(req, res) {
+  try {
+    const status = await getEngineStatus();
+    return res.json({ success: true, ...status });
+  } catch (error) {
+    console.error('getBroadcastEngineStatus error:', error);
+    return res.status(500).json({ error: 'Failed to load sending engine status' });
+  }
+}
+
+/**
+ * POST /api/admin/broadcasts/engine/pause  |  /engine/resume
+ */
+export async function pauseBroadcastEngine(req, res) {
+  try {
+    const reason = String(req.body?.reason || '').trim() || `Paused manually by ${adminIdentity(req)}`;
+    await pauseEngine(reason, adminIdentity(req));
+    await logBroadcastActivity(req, 'ADMIN_BROADCAST_ENGINE_PAUSED', reason);
+    return res.json({ success: true, ...(await getEngineStatus()) });
+  } catch (error) {
+    return res.status(500).json({ error: error.message || 'Failed to pause engine' });
+  }
+}
+
+export async function resumeBroadcastEngine(req, res) {
+  try {
+    await resumeEngine(adminIdentity(req));
+    await logBroadcastActivity(req, 'ADMIN_BROADCAST_ENGINE_RESUMED', `Resumed by ${adminIdentity(req)}`);
+    return res.json({ success: true, ...(await getEngineStatus()) });
+  } catch (error) {
+    return res.status(500).json({ error: error.message || 'Failed to resume engine' });
+  }
+}
+
+/**
+ * GET/PUT /api/admin/broadcasts/settings - throttle & safety limits
+ */
+export async function getBroadcastSettings(req, res) {
+  try {
+    const settings = await getThrottleSettings({ fresh: true });
+    const { _updatedBy, _updatedAt, ...clean } = settings;
+    return res.json({ success: true, settings: clean, defaults: DEFAULT_THROTTLE_SETTINGS, updatedBy: _updatedBy, updatedAt: _updatedAt });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to load sending limits' });
+  }
+}
+
+export async function updateBroadcastSettings(req, res) {
+  try {
+    const settings = await updateThrottleSettings(req.body || {}, adminIdentity(req));
+    const { _updatedBy, _updatedAt, ...clean } = settings;
+    await logBroadcastActivity(
+      req,
+      'ADMIN_BROADCAST_LIMITS_UPDATED',
+      `Limits: ${clean.perMinute}/min, ${clean.perHour}/h, ${clean.perDay}/day, ${clean.perDomainPerMinute}/domain/min, warm-up ${clean.warmupEnabled ? 'on' : 'off'}`
+    );
+    return res.json({ success: true, settings: clean, updatedBy: _updatedBy, updatedAt: _updatedAt });
+  } catch (error) {
+    return res.status(500).json({ error: error.message || 'Failed to save sending limits' });
+  }
+}
+
+/**
+ * GET /api/admin/broadcasts/health - SPF / DKIM / DMARC / PTR / blocklist check
+ */
+export async function getDeliverabilityHealth(req, res) {
+  try {
+    const cached = getLastHealth();
+    const fresh = req.query.refresh === '1' || !cached || Date.now() - new Date(cached.checkedAt).getTime() > 30 * 60 * 1000;
+    const health = fresh ? await runDeliverabilityHealthCheck() : cached;
+    return res.json({ success: true, health });
+  } catch (error) {
+    console.error('getDeliverabilityHealth error:', error);
+    return res.status(500).json({ error: 'Failed to run deliverability check' });
+  }
+}
+
+/**
+ * POST /api/admin/broadcasts/test - send one preview email to the admin
+ */
+export async function sendBroadcastTest(req, res) {
+  try {
+    const { title, message, category, priority, senderMailbox, to } = req.body || {};
+    if (!title || !message) return res.status(400).json({ error: 'Subject and message are required for a test email' });
+    const recipient = to || adminIdentity(req);
+    const result = await sendBroadcastTestEmail({
+      title,
+      message,
+      category,
+      priority,
+      senderMailbox,
+      to: recipient,
+      adminName: req.adminUser?.fullName || 'Admin',
+    });
+    return res.json({ success: true, message: `Test email sent to ${recipient}`, ...result });
+  } catch (error) {
+    console.error('sendBroadcastTest error:', error);
+    return res.status(500).json({ error: `Test email failed: ${error.message}` });
   }
 }
 
@@ -2186,10 +2339,15 @@ export async function dispatchBroadcastNotification(req, res) {
       repeatCadence = 'ONCE',
     } = req.body;
 
-    if (!title || !message) {
-      return res.status(400).json({ error: 'Title and message are required' });
+    if (!title || !String(title).trim() || !message || !String(message).trim()) {
+      return res.status(400).json({ error: 'Subject and message are required' });
     }
-
+    if (String(title).length > 200) {
+      return res.status(400).json({ error: 'Subject must be 200 characters or less' });
+    }
+    if (!channels?.inApp && !channels?.email) {
+      return res.status(400).json({ error: 'Select at least one delivery channel' });
+    }
     if (String(targetMode).toUpperCase() === 'SPECIFIC_USERS' && (!Array.isArray(specificUserIds) || specificUserIds.length === 0)) {
       return res.status(400).json({ error: 'Please select at least one specific user to notify.' });
     }
@@ -2211,24 +2369,17 @@ export async function dispatchBroadcastNotification(req, res) {
       scheduledAt,
       durationDays,
       repeatCadence,
-      adminEmail: req.adminUser.email,
+      adminEmail: adminIdentity(req),
     });
 
     const geoLabel = country ? ` [${country}${state ? `, ${state}` : ''}]` : ' [All Countries]';
-    await prisma.activityLog.create({
-      data: {
-        userId: req.adminUser.userId,
-        action: 'ADMIN_BROADCAST_DISPATCHED',
-        status: 'SUCCESS',
-        details: `Admin initiated ${category} notification '${title}' (${targetMode}/${aud}${geoLabel}, ${durationDays}d, ${scheduleMode}). Total recipients: ${result.totalRecipients}`,
-      },
-    });
+    await logBroadcastActivity(
+      req,
+      'ADMIN_BROADCAST_DISPATCHED',
+      `Admin initiated ${category} notification '${title}' (${targetMode}/${aud}${geoLabel}, ${durationDays}d, ${scheduleMode}). Recipients: ${result.totalRecipients}`
+    );
 
-    return res.json({
-      success: true,
-      message: result.message || `Broadcast campaign queued safely (${result.totalRecipients} recipients).`,
-      job: result,
-    });
+    return res.json({ success: true, message: result.message, job: result });
   } catch (error) {
     console.error('dispatchBroadcastNotification error:', error);
     res.status(500).json({ error: 'Failed to start broadcast campaign' });
@@ -2238,20 +2389,111 @@ export async function dispatchBroadcastNotification(req, res) {
 /**
  * GET /api/admin/broadcasts/job/:jobId (and /api/admin/broadcast-status/:jobId)
  */
-export function getBroadcastJobStatus(req, res) {
-  const job = getJobStatus(req.params.jobId);
-  if (!job) {
-    return res.status(404).json({ error: 'Broadcast job not found' });
+export async function getBroadcastJobStatus(req, res) {
+  try {
+    const job = await getJobStatus(req.params.jobId);
+    if (!job) return res.status(404).json({ error: 'Broadcast job not found' });
+    return res.json({ success: true, job });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to load campaign' });
   }
-  return res.json({ success: true, job });
 }
 
 /**
  * GET /api/admin/broadcasts/history (and /api/admin/broadcast-history)
  */
 export async function getBroadcastHistory(req, res) {
-  const history = await listRecentBroadcasts();
-  return res.json({ success: true, history });
+  try {
+    const { limit = 50, offset = 0, status = '', search = '' } = req.query;
+    const { items, total } = await listRecentBroadcasts({ limit, offset, status, search });
+    return res.json({ success: true, history: items, total });
+  } catch (error) {
+    console.error('getBroadcastHistory error:', error);
+    return res.status(500).json({ error: 'Failed to load campaigns' });
+  }
+}
+
+/**
+ * Campaign controls: POST /broadcasts/:id/pause | resume | cancel | retry-failed
+ */
+export async function controlBroadcastCampaign(req, res) {
+  const { id, action } = req.params;
+  const by = adminIdentity(req);
+  try {
+    let result;
+    if (action === 'pause') result = await pauseCampaign(id, by);
+    else if (action === 'resume') result = await resumeCampaign(id, by);
+    else if (action === 'cancel') result = await cancelCampaign(id, by);
+    else if (action === 'retry-failed') result = await retryFailedRecipients(id, by);
+    else return res.status(400).json({ error: 'Unknown action' });
+    await logBroadcastActivity(req, `ADMIN_BROADCAST_${action.toUpperCase().replace('-', '_')}`, `${action} on campaign ${id} by ${by}`);
+    return res.json({ success: true, result });
+  } catch (error) {
+    return res.status(400).json({ error: error.message || 'Action failed' });
+  }
+}
+
+/**
+ * GET /broadcasts/:id/recipients - per-recipient delivery state for a campaign
+ */
+export async function getBroadcastCampaignRecipients(req, res) {
+  try {
+    const { status, search, limit = 50, offset = 0 } = req.query;
+    const data = await listCampaignRecipients(req.params.id, { status, search, limit, offset });
+    return res.json({ success: true, ...data });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to load campaign recipients' });
+  }
+}
+
+/**
+ * Suppression list: GET /broadcasts/suppressions, POST (add), DELETE /:email
+ */
+export async function getEmailSuppressions(req, res) {
+  try {
+    const { search, reason, limit = 50, offset = 0 } = req.query;
+    const data = await listSuppressions({ search, reason, limit, offset });
+    return res.json({ success: true, ...data });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to load suppression list' });
+  }
+}
+
+export async function addEmailSuppression(req, res) {
+  try {
+    const { email, reason = 'MANUAL', note = '' } = req.body || {};
+    const emails = String(email || '')
+      .split(/[\s,;]+/)
+      .map((e) => e.trim())
+      .filter(Boolean)
+      .slice(0, 500);
+    if (!emails.length) return res.status(400).json({ error: 'Enter at least one email address' });
+    const added = [];
+    const invalid = [];
+    for (const e of emails) {
+      try {
+        added.push((await addSuppression({ email: e, reason, source: 'ADMIN', note, createdBy: adminIdentity(req) })).email);
+      } catch {
+        invalid.push(e);
+      }
+    }
+    await logBroadcastActivity(req, 'ADMIN_EMAIL_SUPPRESSION_ADDED', `Suppressed ${added.length} address(es) (${reason})`);
+    return res.json({ success: true, added, invalid });
+  } catch (error) {
+    return res.status(500).json({ error: error.message || 'Failed to add to suppression list' });
+  }
+}
+
+export async function removeEmailSuppression(req, res) {
+  try {
+    const email = decodeURIComponent(req.params.email || '');
+    const removed = await removeSuppression(email);
+    if (!removed) return res.status(404).json({ error: 'Address not on suppression list' });
+    await logBroadcastActivity(req, 'ADMIN_EMAIL_SUPPRESSION_REMOVED', `Removed ${email} from suppression list`);
+    return res.json({ success: true });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to remove address' });
+  }
 }
 
 // ==============================================================================

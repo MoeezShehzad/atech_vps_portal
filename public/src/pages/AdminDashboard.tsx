@@ -180,16 +180,7 @@ export default function AdminDashboard() {
   const [selectedInvoiceReceipt, setSelectedInvoiceReceipt] = useState<any | null>(null);
   const [loadingReceipt, setLoadingReceipt] = useState(false);
 
-  // Safe Broadcasts
-  const [broadcastAudience, setBroadcastAudience] = useState<'all' | 'vps_owners' | 'service_providers' | 'unpaid'>('all');
-  const [broadcastInApp, setBroadcastInApp] = useState(true);
-  const [broadcastEmail, setBroadcastEmail] = useState(true);
-  const [broadcastPriority, setBroadcastPriority] = useState<'normal' | 'high' | 'urgent'>('normal');
-  const [broadcastSubject, setBroadcastSubject] = useState('');
-  const [broadcastBody, setBroadcastBody] = useState('');
-  const [broadcastSending, setBroadcastSending] = useState(false);
-  const [broadcastHistory, setBroadcastHistory] = useState<any[]>([]);
-  const [activeBroadcastJob, setActiveBroadcastJob] = useState<any | null>(null);
+  // Safe Broadcasts: fully handled inside <AdminNotificationCenter />
 
   // Executive Reports & Analytics
   const [reportsData, setReportsData] = useState<any | null>(null);
@@ -774,67 +765,6 @@ export default function AdminDashboard() {
     }
   };
 
-  // 4. Safe Broadcasts
-  const fetchBroadcasts = async () => {
-    try {
-      const res = await apiCall('/admin/broadcast-history');
-      if (res?.success) setBroadcastHistory(res.history || []);
-    } catch (e) {}
-  };
-
-  useEffect(() => {
-    if (!activeBroadcastJob || activeBroadcastJob.status === 'COMPLETED' || activeBroadcastJob.status === 'FAILED') return;
-    const interval = setInterval(async () => {
-      try {
-        const res = await apiCall(`/admin/broadcast-status/${activeBroadcastJob.jobId}`);
-        if (res && res.success && res.job) {
-          setActiveBroadcastJob(res.job);
-          if (res.job.status === 'COMPLETED') {
-            toast.success(`Broadcast campaign finished! Delivered to ${res.job.sentCount} recipients.`);
-            fetchBroadcasts();
-          }
-        }
-      } catch (e) {}
-    }, 2500);
-    return () => clearInterval(interval);
-  }, [activeBroadcastJob?.jobId, activeBroadcastJob?.status]);
-
-  const handleDispatchBroadcast = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!broadcastSubject.trim() || !broadcastBody.trim()) {
-      toast.error('Please specify both subject and message body.');
-      return;
-    }
-    if (!broadcastInApp && !broadcastEmail) {
-      toast.error('Select at least one broadcast channel (In-App or Email).');
-      return;
-    }
-    try {
-      setBroadcastSending(true);
-      const res = await apiCall('/admin/broadcast', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: broadcastSubject,
-          message: broadcastBody,
-          audience: broadcastAudience,
-          channels: { inApp: broadcastInApp, email: broadcastEmail },
-          priority: broadcastPriority,
-        }),
-      });
-      if (res && res.success) {
-        toast.success(res.message || 'Broadcast campaign queued safely.');
-        setActiveBroadcastJob(res.job);
-        setBroadcastSubject('');
-        setBroadcastBody('');
-        fetchBroadcasts();
-      }
-    } catch (err: any) {
-      toast.error(err.message || 'Broadcast launch failed');
-    } finally {
-      setBroadcastSending(false);
-    }
-  };
-
   // 5. Executive Reports & Analytics
   const fetchReports = async () => {
     try {
@@ -1344,7 +1274,6 @@ export default function AdminDashboard() {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     if (activeTab === 'users') fetchUsers();
     if (activeTab === 'finance') fetchFinance();
-    if (activeTab === 'broadcasts') fetchBroadcasts();
     if (activeTab === 'reports') fetchReports();
     if (activeTab === 'fleet') fetchFleet();
     if (activeTab === 'plans') fetchPlansAndCoupons();
@@ -1559,8 +1488,7 @@ export default function AdminDashboard() {
                 fetchOverview();
                 if (activeTab === 'users') fetchUsers();
                 if (activeTab === 'finance') fetchFinance();
-                if (activeTab === 'broadcasts') fetchBroadcasts();
-                if (activeTab === 'reports') fetchReports();
+                            if (activeTab === 'reports') fetchReports();
                 if (activeTab === 'fleet') fetchFleet();
                 if (activeTab === 'plans') fetchPlansAndCoupons();
                 if (activeTab === 'ipam') fetchIpam();
@@ -2478,28 +2406,7 @@ export default function AdminDashboard() {
         )}
 
         {/* TAB: SAFE MULTI-CHANNEL BROADCAST CENTER */}
-        {activeTab === 'broadcasts' && (
-          <div className="space-y-6">
-            {/* IP Reputation Protection Banner */}
-            <div className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/40 dark:to-indigo-950/40 border border-blue-200 dark:border-blue-800/80 rounded-2xl p-5 shadow-xs">
-              <div className="flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-blue-500/20">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div className="space-y-1">
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white font-poppins">
-                    Enterprise Safe Mail Server Rate-Limiting Protection
-                  </h4>
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Broadcast dispatches are throttled to <strong>20 emails per batch with a 2.5s pause</strong>. Automated RFC 2369 bulk headers, list unsubscribe tags, and spam suppression directives are embedded into every outbound message to safeguard your mail server IP from blacklisting by external mail providers.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <AdminNotificationCenter />
-          </div>
-        )}
+        {activeTab === 'broadcasts' && <AdminNotificationCenter />}
 
         {/* TAB: EXECUTIVE REPORTS & CAPACITY INTELLIGENCE */}
         {activeTab === 'reports' && (

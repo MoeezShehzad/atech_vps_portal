@@ -1,0 +1,214 @@
+/* ==============================================================================
+   Safe Broadcast — interaction motion
+   Principles: product UI stays fast (<= 250ms), ease-out for things entering or
+   leaving, ease-in-out for things already on screen that move, transform/opacity
+   only, exits faster than entrances, everything respects prefers-reduced-motion.
+   ============================================================================== */
+
+.bc-root {
+  --bc-ease-out: cubic-bezier(0.23, 1, 0.32, 1); /* ease-out-quint: instant response, soft landing */
+  --bc-ease-in-out: cubic-bezier(0.645, 0.045, 0.355, 1); /* ease-in-out-cubic: on-screen movement */
+  --bc-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --bc-dur-fast: 120ms;
+  --bc-dur: 200ms;
+  --bc-dur-slow: 260ms;
+}
+
+/* ---------- Press feedback (buttons, choice cards) ---------- */
+.bc-press {
+  transition-property: transform, background-color, border-color, color, box-shadow, opacity;
+  transition-duration: var(--bc-dur-fast);
+  transition-timing-function: ease;
+}
+.bc-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* ---------- Colour-only hover/selection changes ---------- */
+.bc-color {
+  transition-property: background-color, border-color, color, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+}
+
+/* ---------- Sliding indicators (segmented control + tab underline) ---------- */
+.bc-indicator {
+  position: absolute;
+  pointer-events: none;
+  will-change: transform;
+}
+.bc-indicator[data-ready='true'] {
+  transition-property: transform, width;
+  transition-duration: var(--bc-dur);
+  transition-timing-function: var(--bc-ease-in-out);
+}
+.bc-underline {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  height: 2px;
+  width: 1px;
+  transform-origin: left center;
+  pointer-events: none;
+}
+.bc-underline[data-ready='true'] {
+  transition: transform var(--bc-dur) var(--bc-ease-in-out);
+}
+
+/* ---------- Meters & progress (scaleX instead of width) ---------- */
+.bc-meter-fill {
+  transform-origin: left center;
+  transition: transform 500ms var(--bc-ease-out), background-color 200ms ease;
+}
+
+/* ---------- Toggle thumb ---------- */
+.bc-toggle-thumb {
+  transition: transform 160ms var(--bc-ease-out);
+}
+.bc-toggle-track {
+  transition: background-color 160ms ease;
+}
+
+/* ---------- Enter / exit ---------- */
+@keyframes bc-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes bc-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes bc-rise-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes bc-drawer-in {
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
+}
+@keyframes bc-drawer-out {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+@keyframes bc-dialog-in {
+  from { opacity: 0; transform: scale(0.96) translateY(4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes bc-dialog-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.97); }
+}
+@keyframes bc-chip-in {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* Overlay + panel share easing & duration so they move as one unit */
+.bc-overlay-in { animation: bc-fade-in var(--bc-dur-slow) var(--bc-ease-out) both; }
+.bc-overlay-out { animation: bc-fade-out 180ms var(--bc-ease-exit) both; }
+.bc-drawer-in { animation: bc-drawer-in var(--bc-dur-slow) var(--bc-ease-out) both; }
+.bc-drawer-out { animation: bc-drawer-out 180ms var(--bc-ease-exit) both; }
+.bc-dialog-in { animation: bc-dialog-in var(--bc-dur) var(--bc-ease-out) both; }
+.bc-dialog-out { animation: bc-dialog-out 140ms var(--bc-ease-exit) both; }
+
+/* Content that appears in place (tab panels, revealed fields, chips) */
+/* 'backwards' (not 'both'): no transform is left behind after the animation, so
+   position:fixed children (drawers, dialogs) are never trapped inside this box */
+.bc-reveal { animation: bc-rise-in var(--bc-dur) var(--bc-ease-out) backwards; }
+.bc-chip-in { animation: bc-chip-in 150ms var(--bc-ease-out) backwards; }
+
+/* ---------- Reduced motion: keep feedback, drop movement ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .bc-press:active:not(:disabled) { transform: none; }
+  .bc-indicator[data-ready='true'],
+  .bc-underline[data-ready='true'],
+  .bc-meter-fill,
+  .bc-toggle-thumb { transition-duration: 0ms; }
+  .bc-drawer-in,
+  .bc-dialog-in { animation: bc-fade-in 120ms linear both; }
+  .bc-reveal,
+  .bc-chip-in { animation: bc-fade-in 120ms linear backwards; }
+  .bc-drawer-out,
+  .bc-dialog-out { animation: bc-fade-out 100ms linear both; }
+  .bc-root .animate-ping,
+  .bc-root .animate-pulse { animation: none; }
+}
+
+/* ==============================================================================
+   Loading states
+   ============================================================================== */
+
+/* Shimmer: a soft highlight sweeps across placeholder blocks (transform only) */
+.bc-skeleton {
+  position: relative;
+  overflow: hidden;
+  display: block;
+  border-radius: 6px;
+  background-color: rgb(241 245 249); /* slate-100 */
+}
+:where(.dark, [data-theme=dark]) .bc-skeleton {
+  background-color: rgb(30 41 59); /* slate-800 */
+}
+.bc-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.65) 50%, transparent 100%);
+  animation: bc-shimmer 1.4s ease-in-out infinite;
+}
+:where(.dark, [data-theme=dark]) .bc-skeleton::after {
+  background: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.06) 50%, transparent 100%);
+}
+@keyframes bc-shimmer {
+  to { transform: translateX(100%); }
+}
+
+/* Content replacing a skeleton fades in */
+.bc-content-in { animation: bc-fade-in 220ms var(--bc-ease-out) backwards; }
+
+/* Table rows / list items arrive one after another (delay set inline, capped) */
+.bc-row-in { animation: bc-rise-in 240ms var(--bc-ease-out) backwards; }
+
+/* Already-loaded content while it refreshes: stays readable, slightly dimmed */
+.bc-refreshing {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+.bc-settled {
+  opacity: 1;
+  transition: opacity 200ms ease;
+}
+
+/* Thin indeterminate bar along the top edge of a card while refreshing */
+.bc-loading-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  overflow: hidden;
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
+  pointer-events: none;
+}
+.bc-loading-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  background: rgb(37 99 235); /* blue-600 */
+  animation: bc-loading-bar 1.1s var(--bc-ease-in-out) infinite;
+}
+@keyframes bc-loading-bar {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bc-skeleton::after { animation: none; display: none; }
+  .bc-row-in,
+  .bc-content-in { animation: bc-fade-in 120ms linear backwards; animation-delay: 0ms !important; }
+  .bc-loading-bar::after { animation: none; width: 100%; opacity: 0.6; }
+}
