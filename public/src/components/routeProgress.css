@@ -1,0 +1,50 @@
+/* Page-change dot bar in the ATC logo colours (yellow to blue), see RouteProgress.tsx */
+.atc-rp {
+  --rp: 0;
+  position: fixed; left: 0; right: 0; top: var(--rp-top, 0px); z-index: 70;
+  height: 4px; pointer-events: none;
+  opacity: 0; transition: opacity 220ms ease;
+}
+.atc-rp.is-on { opacity: 1; transition-duration: 120ms; }
+.atc-rp i {
+  position: absolute; inset: 0;
+  transform-origin: left; transform: scaleX(var(--rp));
+  transition: transform 300ms cubic-bezier(0.23, 1, 0.32, 1);
+  background: linear-gradient(90deg, #F2C200, #C9B52E 30%, #869E62 55%, #4F8A99 78%, #3074B3);
+  -webkit-mask: radial-gradient(circle, #000 1.7px, transparent 2px) 0 50% / 8px 4px repeat-x;
+          mask: radial-gradient(circle, #000 1.7px, transparent 2px) 0 50% / 8px 4px repeat-x;
+}
+.atc-rp b {
+  position: absolute; top: -3px; left: 0; width: 10px; height: 10px; border-radius: 50%;
+  background: #3074B3; box-shadow: 0 0 0 4px rgba(48, 116, 179, .18);
+  transform: translateX(calc(var(--rp) * 100vw - 10px));
+  transition: transform 300ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.atc-rp[data-reset] i, .atc-rp[data-reset] b { transition: none; }
+
+/* "Loading page" pill for slow pages */
+.atc-rp-pill {
+  position: fixed; top: calc(var(--rp-top, 0px) + 12px); right: 16px; z-index: 70;
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+  background: #fff; border: 1px solid #E3E8EF; box-shadow: 0 6px 18px rgba(14, 23, 38, .08);
+  font-size: 12.5px; font-weight: 500; color: #5B6678;
+  opacity: 0; transform: translateY(-4px); pointer-events: none;
+  transition: opacity 200ms ease, transform 260ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.atc-rp-pill.is-on { opacity: 1; transform: none; }
+.dark .atc-rp-pill { background: #101B2D; border-color: #22324B; color: #94A3B8; box-shadow: 0 6px 18px rgba(0, 0, 0, .4); }
+.atc-rp-pill span { display: flex; gap: 3px; }
+.atc-rp-pill span i { width: 6px; height: 6px; border-radius: 50%; background: #F2C200; animation: atc-rp-flow 900ms ease-in-out infinite; }
+.atc-rp-pill span i:nth-child(2) { background: #A8A845; animation-delay: 120ms; }
+.atc-rp-pill span i:nth-child(3) { background: #5F93A6; animation-delay: 240ms; }
+.atc-rp-pill span i:nth-child(4) { background: #3074B3; animation-delay: 360ms; }
+@keyframes atc-rp-flow { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+
+/* The current page dims while the next one is still loading */
+[data-route-view] > * { transition: opacity 200ms ease; }
+[data-route-view][data-route-pending] > * { opacity: .5; }
+
+@media (prefers-reduced-motion: reduce) {
+  .atc-rp i, .atc-rp b, .atc-rp-pill { transition: none; }
+  .atc-rp-pill span i { animation: none; }
+}

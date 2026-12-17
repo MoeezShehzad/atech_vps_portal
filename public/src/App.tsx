@@ -7,6 +7,7 @@ import { ToastProvider } from './components/Toast';
 import ProtectedRoute from './components/ProtectedRoute';
 import Footer from './components/Footer';
 import AnnouncementTicker from './components/AnnouncementTicker';
+import RouteProgress, { RouteSuspenseFallback, BootSignal } from './components/RouteProgress';
 import { Menu, X } from 'lucide-react';
 
 // Route Code-Splitting with Lazy Loading
@@ -29,15 +30,6 @@ const RefundPolicy = lazy(() => import('./pages/RefundPolicy'));
 const StandaloneDesktop = lazy(() => import('./pages/StandaloneDesktop'));
 const StandaloneConsole = lazy(() => import('./pages/StandaloneConsole'));
 const AcceptInvite = lazy(() => import('./pages/AcceptInvite'));
-
-// Lightweight, seamless route suspense fallback
-function RouteLoadingFallback() {
-  return (
-    <div className="min-h-[50vh] flex flex-col items-center justify-center py-20">
-      <div className="w-8 h-8 border-3 border-blue-600/20 border-t-blue-600 rounded-full animate-spin"></div>
-    </div>
-  );
-}
 
 // Scroll Reset Component for Route Navigation
 function ScrollToTop() {
@@ -77,12 +69,15 @@ function AppContent() {
       {/* Resets scroll position on every page navigation */}
       <ScrollToTop />
 
+      {/* Page-change dot bar in the logo colours */}
+      <RouteProgress />
+
       {/* GLOBAL ANNOUNCEMENT TICKER BANNER (Shows above navbar) */}
       {!isAuthPage && !isDesktopPage && <AnnouncementTicker />}
 
       {/* NAVBAR (Hidden on Auth Pages & Callback) */}
       {!isAuthPage && !isDesktopPage && (
-        <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200">
+        <header data-route-progress-anchor className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200">
           <nav className="px-4 sm:px-10 py-4 flex items-center justify-between">
             <Link to="/" className="flex items-center gap-3 font-bold text-blue-950 font-poppins">
               <img src={atcLogo} alt="ATC Logo" width="160" height="40" fetchPriority="high" className="h-9 sm:h-10 w-auto object-contain" />
@@ -195,8 +190,9 @@ function AppContent() {
       )}
 
       {/* DYNAMIC PAGE VIEWS */}
-      <main className="flex-1">
-        <Suspense fallback={<RouteLoadingFallback />}>
+      <main className="flex-1" data-route-view>
+        <Suspense fallback={<RouteSuspenseFallback />}>
+          <BootSignal />
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/about" element={<AboutUs />} />

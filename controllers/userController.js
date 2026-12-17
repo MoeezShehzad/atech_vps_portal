@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import prisma from '../lib/prisma.js';
 import { safelyRemoveUploadedFile } from '../middleware/uploadMiddleware.js';
 import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
+import { findWeakness } from '../lib/passwordPolicy.js';
 
 // 1. Fetch current logged-in user profile
 export const getMe = async (req, res) => {
@@ -258,6 +259,11 @@ export const updatePassword = async (req, res) => {
 
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
+    }
+
+    const updateWeakness = findWeakness(newPassword, { name: user.fullName, email: user.email });
+    if (updateWeakness) {
+      return res.status(400).json({ error: `This password is too easy to guess. ${updateWeakness} Choose a stronger one.` });
     }
 
     if (user.passwordHash) {

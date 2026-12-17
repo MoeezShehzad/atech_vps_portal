@@ -1,0 +1,334 @@
+/* ============================================================
+   ATC auth: "Network card" design.
+   Light is the default; .dark on <html> (ThemeContext) switches it.
+   Motion: transform + opacity only, ease-out, under 450ms.
+   ============================================================ */
+@font-face {
+  font-family: 'Schibsted Grotesk';
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url('/fonts/schibsted-grotesk-var.woff2') format('woff2');
+}
+
+.atc-auth {
+  --bg: #F6F8FB;
+  --surface: #FFFFFF;
+  --surface-2: #EEF3FA;
+  --line: #DCE2EB;
+  --line-strong: #B7C1D0;
+  --text: #0E1726;
+  --muted: #5B6678;
+  --placeholder: #98A2B3;
+  --blue: #1F5FD6;
+  --blue-press: #184DB0;
+  --blue-soft: rgba(31, 95, 214, .14);
+  --cyan: #0EA5C0;
+  --danger: #C8323C;
+  --danger-bg: #FDF1F2;
+  --ok: #16A06A;
+  --ok-bg: #EEF9F3;
+  --warn: #B45309;
+  --dot: rgba(14, 23, 38, .09);
+  --shadow: 0 1px 2px rgba(14,23,38,.04), 0 12px 32px -12px rgba(14,23,38,.14);
+  --pop-shadow: 0 12px 32px -8px rgba(14,23,38,.22);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.645, 0.045, 0.355, 1);
+
+  position: relative;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+  background-color: var(--bg);
+  background-image: radial-gradient(var(--dot) 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  background-attachment: fixed;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: light;
+}
+.dark .atc-auth {
+  --bg: #0A1220;
+  --surface: #101B2D;
+  --surface-2: #0D1726;
+  --line: #22324B;
+  --line-strong: #34486A;
+  --text: #EAF0F8;
+  --muted: #94A3B8;
+  --placeholder: #64748B;
+  --blue: #3B7BF0;
+  --blue-press: #2F69D6;
+  --blue-soft: rgba(59, 123, 240, .22);
+  --cyan: #2BD4E8;
+  --danger: #F2737B;
+  --danger-bg: rgba(242, 115, 123, .1);
+  --ok: #3DD598;
+  --ok-bg: rgba(61, 213, 152, .1);
+  --warn: #F5B454;
+  --dot: rgba(234, 240, 248, .07);
+  --shadow: 0 1px 2px rgba(0,0,0,.3), 0 16px 40px -12px rgba(0,0,0,.5);
+  --pop-shadow: 0 16px 40px -8px rgba(0,0,0,.6);
+  color-scheme: dark;
+}
+/* index.css forces Poppins with !important on every element; these pages scope their own face. */
+.atc-auth, .atc-auth * { font-family: 'Schibsted Grotesk', 'Inter', system-ui, sans-serif !important; }
+.atc-auth a { color: var(--blue); }
+.atc-auth [hidden] { display: none !important; }
+.atc-auth :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+/* ---------- Network map (fixed behind everything) ---------- */
+.atc-map { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+.atc-map .edge { stroke: var(--line-strong); stroke-width: 1.2; fill: none; stroke-dasharray: 3 5; }
+.atc-map .node { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.5; }
+.atc-map .pulse { fill: var(--cyan); }
+.atc-map text { font-size: 12px; fill: var(--muted); }
+
+/* ---------- Header ---------- */
+.atc-head { position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 20px 32px; }
+.atc-brand { display: flex; align-items: center; gap: 12px; color: var(--text) !important; text-decoration: none; min-width: 0; }
+.atc-brand img { height: 38px; width: auto; display: block; flex: none; }
+.atc-brand b { display: block; font-size: 16px; font-weight: 700; line-height: 1.2; letter-spacing: -.01em; }
+.atc-brand small { display: block; font-size: 13px; color: var(--muted); }
+.atc-back {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 14px; border-radius: 999px;
+  font-size: 14px; font-weight: 600; color: var(--text) !important; text-decoration: none;
+  background: var(--surface); border: 1px solid var(--line);
+  transition: border-color 150ms ease;
+}
+.atc-back svg { transition: transform 150ms var(--ease-out); }
+
+/* ---------- Main column: card, then the consent line under it ---------- */
+.atc-main { position: relative; z-index: 1; flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 12px 16px 40px; }
+.atc-column { width: 100%; max-width: 480px; }
+.atc-card {
+  position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 20px;
+  box-shadow: var(--shadow); padding: 28px 32px 30px;
+}
+.atc-consent {
+  margin: 18px 0 0; padding: 10px 12px; border-radius: 12px; text-align: center; text-wrap: pretty;
+  font-size: 13px; line-height: 1.55; color: var(--muted);
+  /* a quiet plate so the map never runs through the text */
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+}
+.atc-consent a { color: inherit !important; font-weight: 600; text-decoration: underline; text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); transition: text-decoration-color 150ms ease, color 150ms ease; }
+
+/* One entrance on load */
+.atc-auth[data-booting] .atc-card, .atc-auth[data-booting] .atc-consent { opacity: 0; transform: translateY(10px); }
+.atc-card, .atc-consent { transition: opacity 420ms var(--ease-out), transform 560ms var(--ease-out); }
+.atc-consent { transition-delay: 120ms; }
+
+/* ---------- Segmented switch ---------- */
+.atc-seg { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 4px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); margin-bottom: 24px; }
+.atc-seg button { position: relative; z-index: 1; height: 40px; border: 0; background: none; border-radius: 9px; font-size: 15px; font-weight: 600; color: var(--muted); cursor: pointer; transition: color 200ms ease; }
+.atc-seg button[aria-selected='true'] { color: var(--text); }
+.atc-seg .ind { position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc(50% - 4px); border-radius: 9px; background: var(--surface); box-shadow: 0 1px 3px rgba(14,23,38,.12); transition: transform 260ms var(--ease-in-out); }
+.dark .atc-seg .ind { background: #1A2940; box-shadow: none; }
+.atc-seg[data-active='signup'] .ind { transform: translateX(100%); }
+
+/* ---------- Card content swap (stagger in) ---------- */
+.atc-view [data-st] { animation: atc-in 420ms var(--ease-out) both; animation-delay: calc(var(--i, 0) * 35ms); }
+@keyframes atc-in { from { opacity: 0; transform: translateX(var(--dx, 0)) translateY(var(--dy, 6px)); } }
+/* A field with an open list sits above the fields after it */
+.atc-view [data-st] { position: relative; }
+.atc-view [data-st]:focus-within { z-index: 20; }
+.atc-view.is-leaving { opacity: 0; transform: translateX(calc(var(--dx, 0) * -1)); transition: opacity 140ms ease, transform 140ms ease; }
+.atc-view--login { --dx: -12px; --dy: 0px; }
+.atc-view--signup { --dx: 12px; --dy: 0px; }
+
+.atc-title { margin: 0 0 6px; font-size: 28px; line-height: 1.1; letter-spacing: -.03em; font-weight: 800; color: var(--text); }
+.atc-lede { margin: 0 0 22px; color: var(--muted); font-size: 15.5px; line-height: 1.5; }
+.atc-lede b { color: var(--text); word-break: break-all; }
+.atc-icon {
+  width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; margin-bottom: 16px;
+  background: var(--blue-soft); color: var(--blue);
+}
+.atc-icon--ok { background: var(--ok-bg); color: var(--ok); }
+
+/* ---------- Controls ---------- */
+.atc-google {
+  width: 100%; height: 48px; display: flex; align-items: center; justify-content: center; gap: 10px;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text) !important;
+  font-size: 15px; font-weight: 600; text-decoration: none; cursor: pointer;
+  transition: border-color 150ms ease, transform 150ms var(--ease-out);
+}
+.atc-div { display: flex; align-items: center; gap: 14px; margin: 18px 0; color: var(--muted); font-size: 14px; }
+.atc-div::before, .atc-div::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+
+.atc-field { margin-bottom: 14px; }
+.atc-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.atc-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 14px; font-weight: 600; margin-bottom: 6px; color: var(--text); }
+.atc-label small { font-weight: 400; color: var(--muted); font-size: 13px; }
+.atc-label a { font-weight: 500; text-decoration: none; }
+.atc-ctl { position: relative; }
+.atc-input, .atc-select-btn {
+  width: 100%; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text);
+  padding: 0 14px; font-size: 16px; outline: none; appearance: none; -webkit-appearance: none;
+  transition: border-color 140ms ease, box-shadow 200ms var(--ease-out);
+}
+.atc-input::placeholder { color: var(--placeholder); }
+.atc-input:focus, .atc-select-btn:focus-visible, .atc-select-btn[aria-expanded='true'], .atc-phone:focus-within {
+  border-color: var(--blue); box-shadow: 0 0 0 4px var(--blue-soft); outline: none;
+}
+.atc-field.is-invalid .atc-input, .atc-field.is-invalid .atc-phone { border-color: var(--danger); }
+.atc-field.is-valid .atc-phone { border-color: var(--ok); }
+.atc-has-reveal .atc-input { padding-right: 50px; }
+.atc-reveal {
+  position: absolute; right: 4px; top: 4px; width: 40px; height: 40px; display: grid; place-items: center;
+  border: 0; border-radius: 10px; background: none; color: var(--muted); cursor: pointer;
+}
+.atc-reveal svg { position: absolute; transition: opacity 150ms ease, transform 200ms var(--ease-out); }
+.atc-reveal .off { opacity: 0; transform: scale(.6); }
+.atc-reveal[aria-pressed='true'] .on { opacity: 0; transform: scale(.6); }
+.atc-reveal[aria-pressed='true'] .off { opacity: 1; transform: none; }
+.atc-msg { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13.5px; color: var(--muted); animation: atc-fade 200ms var(--ease-out); }
+.atc-msg.err { color: var(--danger); }
+.atc-msg.ok { color: var(--ok); }
+@keyframes atc-fade { from { opacity: 0; transform: translateY(-3px); } }
+
+/* Select-like button (country picker) */
+.atc-select-btn { display: flex; align-items: center; gap: 10px; text-align: left; cursor: pointer; padding-right: 38px; }
+.atc-select-btn span.name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atc-select-btn:disabled { cursor: progress; color: var(--muted); }
+.atc-chev { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); pointer-events: none; color: var(--muted); transition: transform 200ms var(--ease-out); }
+[aria-expanded='true'] ~ .atc-chev, [aria-expanded='true'] .atc-chev { transform: translateY(-50%) rotate(180deg); }
+.atc-native-select { padding-right: 38px; cursor: pointer; }
+
+/* Phone: dial-code button + number in one box */
+.atc-phone { display: flex; align-items: stretch; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); transition: border-color 140ms ease, box-shadow 200ms var(--ease-out); }
+.atc-phone .dial {
+  flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px 0 12px; border: 0; border-right: 1px solid var(--line);
+  background: none; color: var(--text); font-size: 15px; font-weight: 500; cursor: pointer; border-radius: 12px 0 0 12px;
+  transition: background-color 150ms ease;
+}
+.atc-phone .dial svg { color: var(--muted); transition: transform 200ms var(--ease-out); }
+.atc-phone .dial[aria-expanded='true'] svg { transform: rotate(180deg); }
+.atc-phone input { flex: 1; min-width: 0; border: 0; background: none; outline: none; padding: 0 12px; font-size: 16px; color: var(--text); letter-spacing: .01em; }
+.atc-phone input:focus, .atc-phone input:focus-visible { outline: none; box-shadow: none; }
+.atc-phone input::placeholder { color: var(--placeholder); }
+.atc-phone .state { flex: none; display: flex; align-items: center; padding-right: 12px; }
+.atc-badge { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--ok-bg); color: var(--ok); }
+.atc-badge.err { background: var(--danger-bg); color: var(--danger); }
+
+/* Popover list (country / dial code) */
+.atc-pop {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: 30; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--pop-shadow);
+  transform-origin: top center; animation: atc-pop 180ms var(--ease-out);
+}
+@keyframes atc-pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+.atc-pop-search { position: relative; padding: 8px; border-bottom: 1px solid var(--line); }
+.atc-pop-search svg { position: absolute; left: 20px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.atc-pop-search input { width: 100%; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); padding: 0 12px 0 36px; font-size: 15px; outline: none; }
+.atc-pop-search input:focus { border-color: var(--blue); }
+.atc-pop ul { list-style: none; margin: 0; padding: 4px; max-height: 248px; overflow-y: auto; }
+.atc-pop li button {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: 8px; background: none;
+  color: var(--text); font-size: 14.5px; text-align: left; cursor: pointer;
+}
+.atc-pop li button .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atc-pop li button .d { color: var(--muted); font-variant-numeric: tabular-nums; }
+.atc-pop li button[aria-selected='true'] { background: var(--blue-soft); }
+.atc-pop li button.is-active { background: var(--surface-2); }
+.atc-pop .empty { padding: 14px; color: var(--muted); font-size: 14px; text-align: center; }
+
+/* Password strength */
+.atc-meter { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-top: 10px; }
+.atc-meter span { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; position: relative; }
+.atc-meter span::after { content: ''; position: absolute; inset: 0; background: var(--c, var(--blue)); transform: scaleX(0); transform-origin: left; transition: transform 260ms var(--ease-out), background-color 200ms ease; }
+.atc-meter span.on::after { transform: scaleX(1); }
+.atc-rules { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 13px; color: var(--muted); }
+.atc-rules li { display: inline-flex; align-items: center; gap: 5px; transition: color 150ms ease; }
+.atc-rules i { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: grid; place-items: center; transition: background-color 150ms ease, border-color 150ms ease; }
+.atc-rules svg, .atc-box svg { stroke-dasharray: 22; stroke-dashoffset: 22; transition: stroke-dashoffset 220ms var(--ease-out); }
+.atc-rules li.ok { color: var(--ok); }
+.atc-rules li.ok i { background: var(--ok); border-color: var(--ok); }
+.atc-rules li.ok svg { stroke-dashoffset: 0; }
+.atc-weak { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding: 10px 12px; border-radius: 10px; font-size: 13.5px; line-height: 1.45; color: var(--danger); background: var(--danger-bg); animation: atc-fade 200ms var(--ease-out); }
+.atc-weak svg { flex: none; margin-top: 2px; }
+
+/* Checkbox */
+.atc-check { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; line-height: 1.45; color: var(--muted); cursor: pointer; margin: 6px 0 18px; }
+.atc-check input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.atc-check a { text-decoration: none; font-weight: 500; }
+.atc-box { flex: none; width: 20px; height: 20px; margin-top: 1px; border-radius: 6px; border: 1.5px solid var(--line-strong); background: var(--surface); display: grid; place-items: center; transition: background-color 150ms ease, border-color 150ms ease; }
+.atc-check input:checked + .atc-box { background: var(--blue); border-color: var(--blue); }
+.atc-check input:checked + .atc-box svg { stroke-dashoffset: 0; }
+.atc-check input:focus-visible + .atc-box { box-shadow: 0 0 0 4px var(--blue-soft); }
+
+/* Primary button: label and spinner swap in place */
+.atc-submit {
+  position: relative; width: 100%; height: 52px; border: 0; border-radius: 12px; overflow: hidden;
+  background: var(--blue); color: #fff; font-size: 16px; font-weight: 700; cursor: pointer;
+  transition: background-color 150ms ease, transform 150ms var(--ease-out), opacity 150ms ease;
+}
+.atc-submit > span { display: flex; align-items: center; justify-content: center; gap: 8px; transition: opacity 180ms var(--ease-out), transform 260ms var(--ease-out); }
+.atc-submit .busy { position: absolute; inset: 0; opacity: 0; transform: translateY(10px); }
+.atc-submit[data-loading='true'] .idle { opacity: 0; transform: translateY(-10px); }
+.atc-submit[data-loading='true'] .busy { opacity: 1; transform: none; }
+.atc-submit:disabled { cursor: not-allowed; }
+.atc-submit:disabled:not([data-loading='true']) { opacity: .45; }
+.atc-spin { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; animation: atc-rot 700ms linear infinite; }
+@keyframes atc-rot { to { transform: rotate(360deg); } }
+.atc-arrow { transition: transform 150ms var(--ease-out); }
+.atc-hint { margin: 8px 0 0; font-size: 13px; color: var(--muted); text-align: center; animation: atc-fade 200ms var(--ease-out); }
+
+/* Alerts */
+.atc-alert {
+  display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; margin-bottom: 16px; border-radius: 12px;
+  font-size: 14px; line-height: 1.45; background: var(--danger-bg); color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
+  animation: atc-alert-in 220ms var(--ease-out), atc-shake 320ms var(--ease-out) 120ms;
+}
+.atc-alert--ok { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 25%, transparent); animation: atc-alert-in 220ms var(--ease-out); }
+.atc-alert svg { flex: none; margin-top: 2px; }
+.atc-alert b { font-weight: 600; }
+.atc-alert button { background: none; border: 0; padding: 0; font-size: inherit; font-weight: 600; color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.atc-alert button:disabled { opacity: .55; cursor: default; }
+.atc-alert-actions { display: flex; gap: 14px; margin-top: 6px; flex-wrap: wrap; }
+@keyframes atc-alert-in { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes atc-shake { 0%,100% { transform: translateX(0) } 20% { transform: translateX(-5px) } 45% { transform: translateX(4px) } 70% { transform: translateX(-2px) } }
+
+.atc-appear { animation: atc-in 320ms var(--ease-out) both; --dx: 0px; --dy: 8px; }
+.atc-linkbtn { background: none; border: 0; padding: 6px 0; font-size: 14px; font-weight: 600; color: var(--blue); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.atc-linkbtn:disabled { color: var(--muted); cursor: default; }
+.atc-otp { margin: 6px 0 18px; }
+.atc-between { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 14px; font-size: 14px; color: var(--muted); }
+.atc-small { font-size: 13px; color: var(--muted); margin: 14px 0 0; }
+.atc-foot-link { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); text-align: center; }
+.atc-otp-label { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+
+/* ---------- Hover: fine pointers only ---------- */
+@media (hover: hover) and (pointer: fine) {
+  .atc-google:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+  .atc-submit:not(:disabled):hover { background: var(--blue-press); transform: translateY(-1px); }
+  .atc-submit:not(:disabled):hover .atc-arrow { transform: translateX(3px); }
+  .atc-back:hover { border-color: var(--line-strong); }
+  .atc-back:hover svg { transform: translateX(-3px); }
+  .atc-seg button:not([aria-selected='true']):hover { color: var(--text); }
+  .atc-consent a:hover { text-decoration-color: currentColor; color: var(--text) !important; }
+  .atc-label a:hover, .atc-check a:hover, .atc-linkbtn:not(:disabled):hover { text-decoration: underline; text-underline-offset: 3px; }
+  .atc-input:hover:not(:focus), .atc-select-btn:hover:not([aria-expanded='true']), .atc-phone:hover:not(:focus-within) { border-color: var(--line-strong); }
+  .atc-phone .dial:hover { background: var(--surface-2); }
+  .atc-pop li button:hover { background: var(--surface-2); }
+  .atc-reveal:hover { color: var(--text); }
+}
+.atc-google:active, .atc-submit:not(:disabled):active { transform: translateY(1px) scale(.985); transition-duration: 90ms; }
+
+/* ---------- Small screens ---------- */
+@media (max-width: 560px) {
+  .atc-head { padding: 14px 16px; }
+  .atc-brand b { font-size: 14px; }
+  .atc-back span { display: none; }
+  .atc-back { width: 38px; padding: 0; justify-content: center; }
+  .atc-card { padding: 22px 18px 24px; border-radius: 18px; }
+  .atc-row { grid-template-columns: 1fr; gap: 0; }
+  .atc-title { font-size: 24px; }
+}
+
+/* ---------- Reduced motion: everything rests ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .atc-auth *, .atc-auth *::before, .atc-auth *::after { transition: none !important; animation: none !important; }
+  .atc-spin { animation: atc-rot 1.6s linear infinite !important; }
+}

@@ -21,6 +21,7 @@ import {
 import { extractClientIp } from '../services/auditLogService.js';
 import { findDuplicatePhoneOwner, isValidInternationalPhone } from '../lib/phoneUtils.js';
 import { recordTermsAcceptance } from '../services/billingPolicyService.js';
+import { findWeakness } from '../lib/passwordPolicy.js';
 
 // --- CENTRALIZED AUTH CONFIGURATION ---
 const JWT_SECRET = process.env.JWT_SECRET;
@@ -49,7 +50,7 @@ export const generateAccessToken = (userId, email, roles) => {
 // 2. Generate long-lived Refresh Token (7 days) and save to DB
 export const createAndStoreRefreshTokenWithId = async (userId) => {
   const refreshToken = jwt.sign(
-    { userId },
+    { userId, jti: crypto.randomUUID() },
     JWT_REFRESH_SECRET,
     { expiresIn: '7d' }
   );
@@ -431,6 +432,12 @@ export const register = async (req, res) => {
     return res.status(400).json({
       error: 'Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character.',
     });
+  }
+
+  // Reject guessable passwords (Admin@123, Welcome#2024, the user's own name...)
+  const registerWeakness = findWeakness(password, { name: fullName, email });
+  if (registerWeakness) {
+    return res.status(400).json({ error: `This password is too easy to guess. ${registerWeakness} Choose a stronger one.` });
   }
 
   const normalizedEmail = email.toLowerCase().trim();
@@ -1111,6 +1118,10 @@ export const resetPasswordHandler = async (req, res) => {
         error: 'Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character.',
       });
     }
+    const tokenResetWeakness = findWeakness(newPassword);
+    if (tokenResetWeakness) {
+      return res.status(400).json({ error: `This password is too easy to guess. ${tokenResetWeakness} Choose a stronger one.` });
+    }
 
     let decoded;
     try {
@@ -1399,6 +1410,10 @@ export const resetPasswordOtpHandler = async (req, res) => {
         error: 'Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character.',
       });
     }
+    const resetWeakness = findWeakness(newPassword, { email: typeof email === 'string' ? email : '' });
+    if (resetWeakness) {
+      return res.status(400).json({ error: `This password is too easy to guess. ${resetWeakness} Choose a stronger one.` });
+    }
 
     const normalizedEmail = email.toLowerCase().trim();
     const effectiveSessionToken =
@@ -1663,4 +1678,4 @@ export const securityActionHandler = async (req, res) => {
     return res.redirect(`${FRONTEND_URL}/forgot-password?alert=expired_link`);
   }
 };
-
+
