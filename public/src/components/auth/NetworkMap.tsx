@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 
 /**
- * Routing lines from US cities into the auth card (the Chicago, IL hub sits behind it).
+ * Routing lines from customer cities into the auth card (the Chicago, IL hub sits behind it):
+ * US cities on the left, the Middle East and Asia on the right.
  * - Cities live only in the side areas, never in the card's column, so nothing can run
  *   under the card or the consent line below it. Narrow screens get no cities.
  * - Lines are masked out across the card column: they read as plugging into the card.
@@ -15,12 +16,17 @@ const LEFT = [
   { n: 'Los Angeles', y: 0.72, x: 0.4 },
   { n: 'Dallas', y: 0.88, x: 0.75 },
 ];
+// Middle East and Asia, roughly in map order: north to south top to bottom,
+// west (Riyadh, Dubai) nearest the card and east (Seoul, Tokyo) furthest out.
 const RIGHT = [
-  { n: 'Toronto', y: 0.16, x: 0.3 },
-  { n: 'New York', y: 0.34, x: 0.7 },
-  { n: 'Washington', y: 0.52, x: 0.45 },
-  { n: 'Atlanta', y: 0.7, x: 0.2 },
-  { n: 'Miami', y: 0.87, x: 0.6 },
+  { n: 'Moscow', y: 0.15, x: 0.12 },
+  { n: 'Beijing', y: 0.3, x: 0.62 },
+  { n: 'Seoul', y: 0.4, x: 0.86 },
+  { n: 'Delhi', y: 0.48, x: 0.38 },
+  { n: 'Tokyo', y: 0.56, x: 1 },
+  { n: 'Riyadh', y: 0.64, x: 0.02 },
+  { n: 'Dubai', y: 0.73, x: 0.22 },
+  { n: 'Mumbai', y: 0.86, x: 0.4 },
 ];
 const LABEL_W = 104; // room kept for a label to the right of its dot
 const MIN_ZONE = 170;
