@@ -46,7 +46,7 @@ export const generateAccessToken = (userId, email, roles) => {
 // 2. Generate long-lived Refresh Token (7 days) and save to DB
 export const createAndStoreRefreshTokenWithId = async (userId) => {
   const refreshToken = jwt.sign(
-    { userId },
+    { userId, jti: crypto.randomUUID() },
     JWT_REFRESH_SECRET,
     { expiresIn: '7d' }
   );
