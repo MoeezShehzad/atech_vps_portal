@@ -99,6 +99,7 @@ export interface EngineStatus {
   campaigns: { processing: number; paused: number; scheduled: number };
   suppressedCount: number;
   sendWindowOpen: boolean;
+  logSpoolPending?: number;
   estimateForBacklog: { etaMinutes: number; finishesAt: string };
   recentFailureRate: number;
   lastTick: { at: string | null; sent: number; note: string | null };

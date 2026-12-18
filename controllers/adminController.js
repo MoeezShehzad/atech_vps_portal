@@ -22,6 +22,7 @@ import {
   listRecentBroadcasts,
   getBroadcastLovs,
   previewRecipients,
+  searchRecipientsForPicker,
   getEngineStatus,
   pauseEngine,
   resumeEngine,
@@ -2145,23 +2146,16 @@ export function getBroadcastMetadataLovs(req, res) {
  */
 export async function previewBroadcastRecipients(req, res) {
   try {
-    const {
-      targetAudience = 'ALL_USERS',
-      country = '',
-      state = '',
-      search = '',
-      ignoreGeoOnSearch = false,
-    } = req.body || {};
+    const { mode = 'segment', targetAudience = 'ALL_USERS', country = '', state = '', search = '' } = req.body || {};
 
-    const preview = await previewRecipients({
-      targetMode: 'ALL_MATCHING',
-      targetAudience,
-      country,
-      state,
-      search,
-      ignoreGeoOnSearch: Boolean(ignoreGeoOnSearch),
-    });
+    // "Specific users" picker: 5 newest accounts, or up to 20 search matches. Never the whole table.
+    if (mode === 'picker') {
+      const result = await searchRecipientsForPicker({ search });
+      return res.json({ success: true, ...result });
+    }
 
+    // Audience segment: counts only (cached 30s) + delivery estimate
+    const preview = await previewRecipients({ targetAudience, country, state });
     return res.json({ success: true, ...preview });
   } catch (error) {
     console.error('previewBroadcastRecipients error:', error);
@@ -2174,8 +2168,9 @@ export async function previewBroadcastRecipients(req, res) {
  */
 export async function getCustomerEmailAuditLogs(req, res) {
   try {
-    const { search, country, state, category, status, campaignId, dateFrom, dateTo, emailType, limit = 50, offset = 0 } = req.query;
-    const result = await queryEmailAuditLogs({ search, country, state, category, status, campaignId, dateFrom, dateTo, emailType, limit, offset });
+    // Cursor-paged (no OFFSET): `cursor` comes from the previous page's nextCursor
+    const { search, country, state, category, status, campaignId, dateFrom, dateTo, emailType, limit = 25, cursor = '', withCount = '1' } = req.query;
+    const result = await queryEmailAuditLogs({ search, country, state, category, status, campaignId, dateFrom, dateTo, emailType, limit, cursor, withCount });
     return res.json({ success: true, ...result });
   } catch (error) {
     console.error('getCustomerEmailAuditLogs error:', error);

@@ -37,6 +37,7 @@ import {
   ensureEmailAuditTables,
   logCustomerEmail,
   purgeExpiredEmailAuditRecords,
+  getSpoolPendingCount,
 } from './emailAuditService.js';
 import prisma from '../lib/prisma.js';
 import { renderEmailLayout, emailDetailBox } from './emailLayout.js';
@@ -394,6 +395,7 @@ export async function addSuppression({ email, reason = 'MANUAL', source = 'ADMIN
     `Suppressed: ${r}`
   );
   if (suppressionCache) suppressionCache.add(e);
+  previewCache.clear();
   return { email: e, reason: r };
 }
 
@@ -402,6 +404,7 @@ export async function removeSuppression(email) {
   await ensureEmailAuditTables();
   const n = await prisma.$executeRawUnsafe(`DELETE FROM [dbo].[Email_Suppression_List] WHERE email = @P1`, e);
   if (suppressionCache) suppressionCache.delete(e);
+  previewCache.clear();
   return n > 0;
 }
 
@@ -518,35 +521,103 @@ export async function resolveBroadcastRecipients(opts = {}) {
 }
 
 /**
- * Lightweight preview for the composer: exact count, suppressed count, a sample
- * list (max 100) and a delivery-time estimate. Safe for 100k+ user bases.
+ * Audience preview for the composer (segment mode). Returns COUNTS ONLY — it never
+ * loads user rows — and caches each filter combination for 30s, because the
+ * composer re-asks on every click. Safe for 100k+ user bases.
  */
-export async function previewRecipients(opts = {}) {
-  const where = buildUserWhere(opts);
-  const [count, sample] = await Promise.all([
-    prisma.user.count({ where }),
-    prisma.user.findMany({ where, select: USER_SELECT, orderBy: { fullName: 'asc' }, take: 100 }),
-  ]);
+const previewCache = new Map(); // key -> { at, value }
+const PREVIEW_TTL_MS = 30000;
 
-  let suppressedCount = 0;
-  try {
-    const supp = Array.from(await getSuppressionSet());
-    for (let i = 0; i < supp.length; i += 1500) {
-      const chunk = supp.slice(i, i + 1500);
-      suppressedCount += await prisma.user.count({ where: { AND: [where, { email: { in: chunk } }] } });
-    }
-  } catch {}
+export async function previewRecipients(opts = {}) {
+  const key = JSON.stringify({
+    a: String(opts.targetAudience || 'ALL_USERS').toUpperCase(),
+    c: String(opts.country || '').trim(),
+    s: String(opts.state || '').trim(),
+  });
+  const hit = previewCache.get(key);
+  let counts = hit && Date.now() - hit.at < PREVIEW_TTL_MS ? hit.value : null;
+
+  if (!counts) {
+    const where = buildUserWhere({ ...opts, targetMode: 'ALL_MATCHING', search: '' });
+    const count = await prisma.user.count({ where });
+    let suppressedCount = 0;
+    try {
+      const supp = Array.from(await getSuppressionSet());
+      // SQL Server allows ~2100 parameters per statement, so check in chunks
+      for (let i = 0; i < supp.length; i += 1500) {
+        suppressedCount += await prisma.user.count({ where: { AND: [where, { email: { in: supp.slice(i, i + 1500) } }] } });
+      }
+    } catch {}
+    counts = { count, suppressedCount };
+    previewCache.set(key, { at: Date.now(), value: counts });
+    if (previewCache.size > 500) previewCache.delete(previewCache.keys().next().value);
+  }
 
   const settings = await getThrottleSettings();
   const backlog = await getQueueBacklog();
+  const deliverableCount = Math.max(0, counts.count - counts.suppressedCount);
   return {
-    count,
-    suppressedCount,
-    deliverableCount: Math.max(0, count - suppressedCount),
-    users: sample,
-    estimate: estimateDelivery(Math.max(0, count - suppressedCount), settings, backlog),
+    count: counts.count,
+    suppressedCount: counts.suppressedCount,
+    deliverableCount,
+    users: [],
+    estimate: estimateDelivery(deliverableCount, settings, backlog),
     backlog,
+    cachedAt: previewCache.get(key)?.at || Date.now(),
   };
+}
+
+/**
+ * "Specific users" picker. Never lists the whole user table:
+ *   - no search   -> the 5 most recently created active accounts
+ *   - < 2 chars   -> nothing (ask the admin to type more)
+ *   - search      -> up to 20 matches on email / name (indexed email prefix first)
+ */
+export const PICKER_RECENT_LIMIT = 5;
+export const PICKER_SEARCH_LIMIT = 20;
+
+export async function searchRecipientsForPicker({ search = '' } = {}) {
+  const q = String(search || '').trim();
+  if (!q) {
+    const users = await prisma.user.findMany({
+      where: { isActive: true },
+      select: USER_SELECT,
+      orderBy: { userId: 'desc' }, // primary key: newest accounts, no sort cost
+      take: PICKER_RECENT_LIMIT,
+    });
+    return { users, mode: 'recent', hasMore: false };
+  }
+  if (q.length < 2) return { users: [], mode: 'too_short', hasMore: false };
+
+  const take = PICKER_SEARCH_LIMIT + 1;
+  // 1) Email prefix — uses the unique index on email
+  const prefix = await prisma.user.findMany({
+    where: { isActive: true, email: { startsWith: q } },
+    select: USER_SELECT,
+    orderBy: { email: 'asc' },
+    take,
+  });
+  let users = prefix;
+  // 2) Fill up with name / anywhere-in-email matches
+  if (users.length < take) {
+    const more = await prisma.user.findMany({
+      where: {
+        isActive: true,
+        userId: { notIn: users.map((u) => u.userId).concat(-1) },
+        OR: [{ fullName: { contains: q } }, { email: { contains: q } }],
+      },
+      select: USER_SELECT,
+      orderBy: { fullName: 'asc' },
+      take: take - users.length,
+    });
+    users = users.concat(more);
+  }
+  return { users: users.slice(0, PICKER_SEARCH_LIMIT), mode: 'search', hasMore: users.length > PICKER_SEARCH_LIMIT };
+}
+
+/** Drop cached preview counts (e.g. after the suppression list changes). */
+export function clearPreviewCache() {
+  previewCache.clear();
 }
 
 async function getQueueBacklog() {
@@ -913,18 +984,19 @@ export async function startBroadcastCampaign({
   await saveCampaignToDb(campaign);
 
   if (isScheduledFuture) {
-    const preview = await previewRecipients({
+    const preview = campaign.targetMode === 'SPECIFIC_USERS' ? { deliverableCount: 0 } : await previewRecipients({
       targetMode: campaign.targetMode,
       targetAudience: campaign.targetAudience,
       country: cleanCountry,
       state: cleanState,
       specificUserIds: campaign.specificUserIds,
     });
+    const expected = campaign.targetMode === 'SPECIFIC_USERS' ? campaign.specificUserIds.length : preview.deliverableCount;
     return {
       success: true,
       ...(await getCampaign(jobId)),
-      totalRecipients: preview.deliverableCount,
-      message: `Campaign scheduled for ${effectiveStart.toLocaleString('en-US', { timeZone: 'America/Chicago', timeZoneName: 'short' })} — about ${preview.deliverableCount} recipient(s).`,
+      totalRecipients: expected,
+      message: `Campaign scheduled for ${effectiveStart.toLocaleString('en-US', { timeZone: 'America/Chicago', timeZoneName: 'short' })} — about ${expected} recipient(s).`,
     };
   }
 
@@ -1733,6 +1805,7 @@ export async function getEngineStatus() {
     },
     suppressedCount: Number(supp?.[0]?.n || 0),
     sendWindowOpen: isWithinSendWindow(settings),
+    logSpoolPending: getSpoolPendingCount(),
     estimateForBacklog: estimateDelivery(0, settings, pending),
     recentFailureRate: outcomeWindow.length ? (outcomeWindow.filter(Boolean).length / outcomeWindow.length) * 100 : 0,
     lastTick,

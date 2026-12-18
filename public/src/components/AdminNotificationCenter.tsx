@@ -341,6 +341,11 @@ export const AdminNotificationCenter: React.FC = () => {
                 Outside sending hours ({engine.settings.sendWindowStart}–{engine.settings.sendWindowEnd} {engine.settings.sendWindowTimezone}) — queued emails wait.
               </p>
             )}
+            {engine && (engine.logSpoolPending || 0) > 0 && (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                {nf(engine.logSpoolPending)} email log(s) are waiting to be written to the database (it was unavailable). They are saved on disk and will be stored automatically.
+              </p>
+            )}
             {healthFailing.length > 0 && (
               <button type="button" onClick={() => setTab('limits')} className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-red-600 hover:underline cursor-pointer">
                 <TriangleAlert className="w-3.5 h-3.5" /> Deliverability issue: {healthFailing.join(', ')}

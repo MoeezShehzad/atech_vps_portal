@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Copy, Download, Funnel, MailSearch, RefreshCw, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Copy, Download, Funnel, MailSearch, RefreshCw, Search, X } from 'lucide-react';
 import { apiCall } from '../../services/api';
 import { useToast } from '../Toast';
 import {
@@ -15,7 +15,6 @@ import {
   TableSkeleton,
   rowIn,
   useMinDuration,
-  Pager,
   Pill,
   Select,
   StatusBadge,
@@ -30,12 +29,14 @@ import {
   useDebounced,
 } from './shared';
 
-const PAGE = 50;
+const PAGE_SIZES = [25, 50, 100];
+const MIN_SEARCH = 3;
 
 type RangeKey = '24h' | '7d' | '30d' | 'all' | 'custom';
 
 function rangeToDates(range: RangeKey, from: string, to: string) {
-  const now = Date.now();
+  // Rounded to the minute so the filter stays identical while typing (no needless refetch)
+  const now = Math.floor(Date.now() / 60000) * 60000;
   if (range === '24h') return { dateFrom: new Date(now - 86400000).toISOString(), dateTo: '' };
   if (range === '7d') return { dateFrom: new Date(now - 7 * 86400000).toISOString(), dateTo: '' };
   if (range === '30d') return { dateFrom: new Date(now - 30 * 86400000).toISOString(), dateTo: '' };
@@ -74,8 +75,12 @@ export function LogsTab({
 }) {
   const { toast } = useToast();
   const [logs, setLogs] = useState<EmailLog[]>([]);
+  // Cursor paging: cursors[i] is the cursor that loads page i ('' = newest). No OFFSET on the server.
   const [total, setTotal] = useState(0);
-  const [offset, setOffset] = useState(0);
+  const [totalCapped, setTotalCapped] = useState(false);
+  const [pageSize, setPageSize] = useState(25);
+  const [paging, setPaging] = useState<{ key: string; cursors: string[]; index: number }>({ key: '', cursors: [''], index: 0 });
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -94,10 +99,12 @@ export function LogsTab({
     if (initialStatus) setStatus(initialStatus);
   }, [initialStatus]);
 
-  const filters = useMemo(() => {
+  const filtersRaw = useMemo(() => {
     const { dateFrom, dateTo } = rangeToDates(range, from, to);
     const f: Record<string, string> = {};
-    if (debounced.trim()) f.search = debounced.trim();
+    // Short fragments would scan every row in the range, so search starts at 3 characters (or a full email)
+    const q = debounced.trim();
+    if (q.length >= MIN_SEARCH || q.includes('@')) f.search = q;
     if (status !== 'ALL') f.status = status;
     if (category !== 'ALL') f.category = category;
     if (category === 'TRANSACTIONAL' && emailType !== 'ALL') f.emailType = emailType;
@@ -110,26 +117,53 @@ export function LogsTab({
     return f;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debounced, status, category, emailType, range, from, to, campaignFilter]);
+  // Stable identity by content, so re-typing the same search doesn't refetch
+  const filtersKey = JSON.stringify(filtersRaw);
+  const filters = useMemo(() => JSON.parse(filtersKey) as Record<string, string>, [filtersKey]);
 
-  useEffect(() => setOffset(0), [filters]);
+  // Paging belongs to one filter set + page size. When those change we are on page 1
+  // immediately (same render), so a stale "page 2 of the old filters" is never requested.
+  const pagingKey = `${filtersKey}|${pageSize}`;
+  const live = paging.key === pagingKey ? paging : { key: pagingKey, cursors: [''], index: 0 };
+  const pageIndex = live.index;
+  const currentCursor = live.cursors[pageIndex] || '';
+
+
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const qs = new URLSearchParams({ ...filters, limit: String(PAGE), offset: String(offset) });
+      const cursor = currentCursor;
+      // The (capped) total is only counted for the first page; later pages reuse it
+      const qs = new URLSearchParams({ ...filters, limit: String(pageSize), cursor, withCount: cursor ? '0' : '1' });
       const res = await apiCall(`/admin/broadcasts/email-logs?${qs}`);
       if (res?.success) {
         setLogs(res.logs || []);
-        setTotal(res.total || 0);
+        setNextCursor(res.nextCursor || null);
+        if (res.total !== null && res.total !== undefined) {
+          setTotal(res.total);
+          setTotalCapped(Boolean(res.totalCapped));
+        }
       }
     } catch {
       setLogs([]);
-      setTotal(0);
+      setNextCursor(null);
     } finally {
       setLoading(false);
       setLoadedOnce(true);
     }
-  }, [filters, offset]);
+  }, [filters, pageSize, currentCursor]);
+
+  const goNext = () => {
+    if (!nextCursor) return;
+    setPaging({ key: pagingKey, cursors: [...live.cursors.slice(0, pageIndex + 1), nextCursor], index: pageIndex + 1 });
+  };
+  const goPrev = () => setPaging({ key: pagingKey, cursors: live.cursors, index: Math.max(0, pageIndex - 1) });
+  const totalLabel = `${nf(total)}${totalCapped ? '+' : ''}`;
+  const searchTooShort = (() => {
+    const q = search.trim();
+    return q.length > 0 && q.length < MIN_SEARCH && !q.includes('@');
+  })();
 
   useEffect(() => {
     load();
@@ -187,7 +221,7 @@ export function LogsTab({
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.6fr)_repeat(3,minmax(0,1fr))] gap-2.5">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Recipient, subject or message ID" className={cx(inputCls, 'pl-9')} aria-label="Search logs" />
+            <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Full email, or 3+ letters of name / subject" className={cx(inputCls, 'pl-9')} aria-label="Search logs" />
           </div>
           <Select
             ariaLabel="Status"
@@ -239,6 +273,7 @@ export function LogsTab({
           )}
         </div>
 
+        {searchTooShort && <p className="text-xs text-amber-600 dark:text-amber-400 bc-content-in">Type at least 3 characters, or a full email address for an instant exact match.</p>}
         {(category === 'TRANSACTIONAL' || range === 'custom' || campaignFilter || activeFilterCount > 0) && (
           <div className="flex flex-wrap items-center gap-2.5">
             {category === 'TRANSACTIONAL' && (
@@ -276,7 +311,7 @@ export function LogsTab({
                 Reset filters
               </Button>
             )}
-            <span className="ml-auto text-xs text-slate-500 tabular-nums">{nf(total)} emails</span>
+            <span className="ml-auto text-xs text-slate-500 tabular-nums">{totalLabel} emails</span>
           </div>
         )}
       </div>
@@ -335,7 +370,31 @@ export function LogsTab({
           </table>
         </div>
       )}
-      {total > PAGE && <Pager total={total} limit={PAGE} offset={offset} onChange={setOffset} />}
+      {(logs.length > 0 || pageIndex > 0) && !showSkeleton && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+          <span className="tabular-nums">
+            {nf(pageIndex * pageSize + (logs.length ? 1 : 0))}–{nf(pageIndex * pageSize + logs.length)} of {totalLabel}
+          </span>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5">
+              <span>Rows</span>
+              <Select
+                className="w-20"
+                ariaLabel="Rows per page"
+                value={String(pageSize)}
+                onChange={(v) => setPageSize(Number(v))}
+                options={PAGE_SIZES.map((n) => ({ value: String(n), label: String(n) }))}
+              />
+            </label>
+            <Button size="sm" variant="ghost" disabled={pageIndex === 0 || loading} onClick={goPrev} icon={<ChevronLeft className="w-4 h-4" />} aria-label="Newer emails">
+              Newer
+            </Button>
+            <Button size="sm" variant="ghost" disabled={!nextCursor || loading} onClick={goNext} aria-label="Older emails">
+              Older <ChevronRight className="w-4 h-4" />
+            </Button>
+          </div>
+        </div>
+      )}
 
       <LogDrawer log={detail} lovs={lovs} onClose={() => setDetail(null)} />
     </Card>

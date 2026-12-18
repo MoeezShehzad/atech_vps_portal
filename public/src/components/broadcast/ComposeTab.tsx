@@ -92,6 +92,9 @@ export function ComposeTab({
   // Preview + actions
   const [preview, setPreview] = useState<Preview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  const [picker, setPicker] = useState<{ users: RecipientUser[]; mode: string; hasMore: boolean }>({ users: [], mode: 'recent', hasMore: false });
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerLoadedOnce, setPickerLoadedOnce] = useState(false);
   const [previewLoadedOnce, setPreviewLoadedOnce] = useState(false);
   const [sending, setSending] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -100,6 +103,8 @@ export function ComposeTab({
   // Summary + user list: shimmer until the first answer arrives (held >= 350ms), then dim while refetching
   const previewSkeleton = useMinDuration(!previewLoadedOnce);
   const previewRefreshing = loadingPreview && previewLoadedOnce;
+  const pickerSkeleton = useMinDuration(pickerLoading && !pickerLoadedOnce);
+  const pickerRefreshing = pickerLoading && pickerLoadedOnce;
 
   const isAllCountries = countryCode === 'ALL';
   const isAllStates = !stateName || stateName === ALL_STATES;
@@ -128,8 +133,9 @@ export function ComposeTab({
       .finally(() => setLoadingProvinces(false));
   }, [countryCode, isAllCountries]);
 
-  // Live recipient preview
+  // Audience segment: counts only (server caches 30s). Not called in "Specific users" mode.
   useEffect(() => {
+    if (targetMode !== 'ALL_MATCHING') return;
     let cancelled = false;
     const t = setTimeout(async () => {
       setLoadingPreview(true);
@@ -137,11 +143,10 @@ export function ComposeTab({
         const res = await apiCall('/admin/broadcasts/preview-recipients', {
           method: 'POST',
           body: JSON.stringify({
-            targetAudience: targetMode === 'SPECIFIC_USERS' ? 'ALL_USERS' : targetAudience,
-            country: targetMode === 'SPECIFIC_USERS' || isAllCountries ? '' : countryName,
-            state: targetMode === 'SPECIFIC_USERS' || isAllStates ? '' : stateName,
-            search: targetMode === 'SPECIFIC_USERS' ? debouncedSearch : '',
-            ignoreGeoOnSearch: targetMode === 'SPECIFIC_USERS',
+            mode: 'segment',
+            targetAudience,
+            country: isAllCountries ? '' : countryName,
+            state: isAllStates ? '' : stateName,
           }),
         });
         if (!cancelled && res?.success) setPreview(res);
@@ -158,7 +163,32 @@ export function ComposeTab({
       cancelled = true;
       clearTimeout(t);
     };
-  }, [targetMode, targetAudience, isAllCountries, countryName, isAllStates, stateName, debouncedSearch]);
+  }, [targetMode, targetAudience, isAllCountries, countryName, isAllStates, stateName]);
+
+  // "Specific users" picker: 5 newest accounts until you type, then up to 20 matches. Never the full table.
+  useEffect(() => {
+    if (targetMode !== 'SPECIFIC_USERS') return;
+    const q = debouncedSearch.trim();
+    if (q.length === 1) {
+      setPicker({ users: [], mode: 'too_short', hasMore: false });
+      return;
+    }
+    let cancelled = false;
+    setPickerLoading(true);
+    apiCall('/admin/broadcasts/preview-recipients', { method: 'POST', body: JSON.stringify({ mode: 'picker', search: q }) })
+      .then((res) => {
+        if (!cancelled && res?.success) setPicker({ users: res.users || [], mode: res.mode, hasMore: Boolean(res.hasMore) });
+      })
+      .catch(() => !cancelled && setPicker({ users: [], mode: 'error', hasMore: false }))
+      .finally(() => {
+        if (cancelled) return;
+        setPickerLoading(false);
+        setPickerLoadedOnce(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [targetMode, debouncedSearch]);
 
   const selectedList = useMemo(() => Object.values(selected), [selected]);
   const recipientCount = targetMode === 'SPECIFIC_USERS' ? selectedList.length : preview?.deliverableCount ?? 0;
@@ -364,7 +394,7 @@ export function ComposeTab({
                     type="search"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Search by name, email, city or country…"
+                    placeholder="Search by name or email (min. 2 characters)…"
                     className={cx(inputCls, 'pl-9')}
                     aria-label="Search users"
                   />
@@ -386,8 +416,24 @@ export function ComposeTab({
                   </div>
                 )}
 
-                <div className="border border-slate-200 dark:border-slate-700 rounded-xl max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                  {previewSkeleton ? (
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-0.5">
+                  <span>
+                    {picker.mode === 'search'
+                      ? `${picker.users.length}${picker.hasMore ? '+' : ''} match${picker.users.length === 1 ? '' : 'es'} for “${debouncedSearch.trim()}”`
+                      : picker.mode === 'too_short'
+                      ? 'Keep typing…'
+                      : `Newest ${picker.users.length || ''} accounts — search to find anyone else`}
+                  </span>
+                  {pickerRefreshing && <span className="text-slate-400">Searching…</span>}
+                </div>
+                <div
+                  className={cx(
+                    'border border-slate-200 dark:border-slate-700 rounded-xl max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800',
+                    pickerRefreshing ? 'bc-refreshing' : 'bc-settled'
+                  )}
+                  aria-busy={pickerLoading}
+                >
+                  {pickerSkeleton ? (
                     Array.from({ length: 5 }).map((_, i) => (
                       <div key={i} className="flex items-center gap-3 px-3.5 py-3" aria-hidden="true">
                         <Skeleton className="w-4 h-4 rounded" />
@@ -398,10 +444,14 @@ export function ComposeTab({
                         <Skeleton className="h-2.5 w-24 hidden sm:block" />
                       </div>
                     ))
-                  ) : (preview?.users || []).length === 0 ? (
-                    <p className="p-4 text-sm text-slate-400">No users match “{userSearch}”.</p>
+                  ) : picker.mode === 'too_short' ? (
+                    <p className="p-4 text-sm text-slate-400 bc-content-in">Type at least 2 characters of a name or email.</p>
+                  ) : picker.users.length === 0 ? (
+                    <p className="p-4 text-sm text-slate-400 bc-content-in">
+                      {picker.mode === 'error' ? 'Could not load users. Try again.' : userSearch.trim() ? `No users match “${userSearch.trim()}”.` : 'No active users yet.'}
+                    </p>
                   ) : (
-                    preview!.users.map((u, i) => {
+                    picker.users.map((u, i) => {
                       const checked = Boolean(selected[u.userId]);
                       return (
                         <label key={u.userId} style={rowIn(i).style} className={cx('bc-row-in flex items-center gap-3 px-3.5 py-2.5 cursor-pointer', checked ? 'bg-blue-50/50 dark:bg-blue-950/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800/50')}>
@@ -416,8 +466,8 @@ export function ComposeTab({
                     })
                   )}
                 </div>
-                {preview && preview.count > (preview.users?.length || 0) && (
-                  <p className="text-xs text-slate-400">Showing first {preview.users.length} of {nf(preview.count)} — refine your search to find more.</p>
+                {picker.hasMore && (
+                  <p className="text-xs text-slate-400">Showing the first 20 matches — type more of the name or email to narrow it down.</p>
                 )}
               </div>
             )}
