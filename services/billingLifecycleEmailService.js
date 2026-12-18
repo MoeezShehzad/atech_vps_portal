@@ -89,7 +89,7 @@ function renderLedgerBox({ previousBalance = 0, newCharge = 0, subtotal = 0, pen
       ${Number(previousBalance) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#64748b;">Previous Outstanding Balance</td><td align="right" style="font-weight:600;">$${Number(previousBalance).toFixed(2)}</td></tr>` : ''}
       ${Number(newCharge) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#64748b;">Renewal Cycle Charge (30 Days)</td><td align="right" style="font-weight:600;">$${Number(newCharge).toFixed(2)}</td></tr>` : ''}
       ${Number(subtotal) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#334155;font-weight:600;">Subtotal</td><td align="right" style="font-weight:600;">$${Number(subtotal).toFixed(2)}</td></tr>` : ''}
-      ${Number(penalty) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#b91c1c;">Late Payment Penalty (10%)</td><td align="right" style="color:#b91c1c;font-weight:700;">+$${Number(penalty).toFixed(2)}</td></tr>` : ''}
+      ${Number(penalty) > 0 ? `<tr style="border-bottom:1px solid #e2e8f0;"><td style="color:#b45309;">Late Payment Fee (10% Flat Monthly)</td><td align="right" style="color:#b45309;font-weight:700;">+$${Number(penalty).toFixed(2)}</td></tr>` : ''}
       <tr style="background:#2e528f;color:#ffffff;"><td style="font-weight:700;">Total Amount Due (USD)</td><td align="right" style="font-weight:700;font-size:15px;">$${Number(totalDue).toFixed(2)}</td></tr>
     </table>`;
 }
@@ -144,22 +144,24 @@ export const LIFECYCLE_TEMPLATES = {
   },
 
   PAYMENT_FAILED(p) {
-    const grace = formatBillingTimestamps(p.graceEndsAt);
+    const retryEnd = formatBillingTimestamps(p.graceEndsAt);
+    const intervalHrs = Number(p.retryIntervalHours || 6);
+    const maxTries = Number(p.retryMaxAttempts || 3);
     return {
-      subject: `Action Required: Renewal Payment Failed — 3-Day Grace Period (${p.planName})`,
+      subject: `Quick Heads-Up: We Couldn't Process Your Renewal Yet (${p.planName})`,
       html: renderLayout({
-        badgeText: 'PAYMENT FAILED · GRACE PERIOD',
+        badgeText: 'PAYMENT RETRY IN PROGRESS',
         badgeColor: '#d97706',
-        title: 'Renewal Payment Failed — Please Pay Within 3 Days',
+        title: `We'll Retry Your Renewal Automatically`,
         greeting: p.customerName,
         bodyHtml: `
-          <p>We were unable to process your automatic renewal charge of <strong>$${Number(p.amount).toFixed(2)} USD</strong> for <strong>${p.planName}</strong> (VPS #${p.vpsId}).</p>
+          <p>We tried to process your automatic renewal of <strong>$${Number(p.amount).toFixed(2)} USD</strong> for <strong>${p.planName}</strong> (VPS #${p.vpsId}), but the payment didn't go through on the first try.</p>
           <ul>
             <li><strong>Reason:</strong> ${p.failureReason || 'Payment method declined'}</li>
-            <li><strong>Grace Period Ends (UTC):</strong> ${grace.utc} (${grace.usCentral})</li>
+            <li><strong>Automatic Retries:</strong> We will automatically try again every <strong>${intervalHrs} hours</strong> (up to <strong>${maxTries} total attempts</strong>, ending ${retryEnd.utc} / ${retryEnd.usCentral}).</li>
           </ul>
-          <p><strong>Your account and VMs remain fully active with ZERO penalty during the 3-day grace window.</strong> We will automatically retry on Days 31 and 32. If unpaid after the grace deadline, VMs will be powered off and a 10% late penalty will apply.</p>`,
-        ctaLabel: 'Pay Now (No Penalty)',
+          <p><strong>Your server stays online with no late fee while these retries run.</strong> If you'd like to update your card or pay manually right now, you can do so anytime below. If all ${maxTries} attempts are unsuccessful, services will be paused and a flat 10% monthly late fee will apply.</p>`,
+        ctaLabel: 'Update Card or Pay Now',
         ctaUrl: p.actionUrl,
       }),
     };
@@ -168,18 +170,18 @@ export const LIFECYCLE_TEMPLATES = {
   OVERDUE_D33(p) {
     const del = formatBillingTimestamps(p.deletionDate);
     return {
-      subject: `Service Suspended & 10% Penalty Applied — Invoice #${p.invoiceNumber} ($${Number(p.totalDue).toFixed(2)})`,
+      subject: `Service Paused & Invoice Ready — #${p.invoiceNumber} ($${Number(p.totalDue).toFixed(2)})`,
       html: renderLayout({
-        badgeText: 'SUSPENDED · DAY 33 OVERDUE',
-        badgeColor: '#dc2626',
-        title: 'Grace Period Expired — VMs Powered Off & 10% Penalty Applied',
+        badgeText: 'SERVICE PAUSED · DAY 30',
+        badgeColor: '#d97706',
+        title: 'Your VPS Has Been Temporarily Paused',
         greeting: p.customerName,
         bodyHtml: `
-          <p>Your 3-day grace period for <strong>${p.planName}</strong> (VPS #${p.vpsId}) has expired. Your VMs have been <strong>powered OFF</strong> and VPS/storage/API actions are locked until payment is received. Your portal login remains open for billing & invoices.</p>
+          <p>After 3 automatic payment attempts for <strong>${p.planName}</strong> (VPS #${p.vpsId}), we were still unable to complete your renewal. Your VMs have been temporarily paused and a flat 10% monthly late fee has been added to your invoice.</p>
           ${renderLedgerBox(p)}
-          <p style="color:#b91c1c;font-weight:700;">Permanent Deletion Date (Day 90 Policy): ${del.utc} (${del.usCentral})</p>
-          <p>Your data is safely preserved (read-locked) until the deletion date above. Your itemized PDF invoice is attached.</p>`,
-        ctaLabel: `Pay $${Number(p.totalDue).toFixed(2)} & Restore Service`,
+          <p><strong>Good news — your data is completely safe.</strong> Your files, disks, and configuration remain safely preserved until <strong>${del.utc} (${del.usCentral})</strong>, and your Billing Portal stays open so you can settle the balance and get back online anytime.</p>
+          <p>Your itemized PDF invoice is attached for your records.</p>`,
+        ctaLabel: `Pay $${Number(p.totalDue).toFixed(2)} & Resume Service`,
         ctaUrl: p.actionUrl,
       }),
     };
@@ -188,18 +190,17 @@ export const LIFECYCLE_TEMPLATES = {
   OVERDUE_D60(p) {
     const del = formatBillingTimestamps(p.deletionDate);
     return {
-      subject: `Second Overdue Notice (Day 60) — Invoice #${p.invoiceNumber} ($${Number(p.totalDue).toFixed(2)})`,
+      subject: `Monthly Billing Reminder (Day 60) — Invoice #${p.invoiceNumber} ($${Number(p.totalDue).toFixed(2)})`,
       html: renderLayout({
-        badgeText: 'OVERDUE · DAY 60',
-        badgeColor: '#dc2626',
-        title: 'Day 60 Overdue Notice — New Cycle & 10% Compounding Penalty',
+        badgeText: 'BILLING REMINDER · DAY 60',
+        badgeColor: '#d97706',
+        title: 'Day 60 Account Update & Itemized Invoice',
         greeting: p.customerName,
         bodyHtml: `
-          <p>Your subscribed account for <strong>${p.planName}</strong> (VPS #${p.vpsId}) remains unpaid at Day 60. Per our billing policy, a new 30-day cycle charge and 10% penalty on the total outstanding balance have been applied. Your VMs remain powered OFF.</p>
+          <p>Just a friendly update on your <strong>${p.planName}</strong> subscription (VPS #${p.vpsId}). Because the account is still unpaid at Day 60, the next monthly fee and a flat 10% non-compounding late fee have been added to your statement while your VMs remain safely paused.</p>
           ${renderLedgerBox(p)}
-          <p style="color:#b91c1c;font-weight:700;">Permanent Deletion Date (Day 90): ${del.utc} (${del.usCentral})</p>
-          <p>Itemized PDF invoice is attached.</p>`,
-        ctaLabel: `Pay $${Number(p.totalDue).toFixed(2)} Now`,
+          <p>Your data remains preserved through <strong>${del.utc} (${del.usCentral})</strong>. Paying the balance at any time before then will restore your server right away. Your itemized PDF invoice is attached.</p>`,
+        ctaLabel: `Pay $${Number(p.totalDue).toFixed(2)} & Restore Service`,
         ctaUrl: p.actionUrl,
       }),
     };
@@ -208,17 +209,18 @@ export const LIFECYCLE_TEMPLATES = {
   DELETION_WARNING_D83(p) {
     const del = formatBillingTimestamps(p.deletionDate);
     return {
-      subject: `FINAL WARNING: Permanent VM & Data Deletion in 7 Days (VPS #${p.vpsId})`,
+      subject: `Friendly Reminder: 7 Days Left to Keep Your VPS & Data (VPS #${p.vpsId})`,
       html: renderLayout({
-        badgeText: '7-DAY DELETION WARNING · DAY 83',
-        badgeColor: '#991b1b',
-        title: 'VMs and All Data Will Be Permanently Deleted in 7 Days',
+        badgeText: 'FRIENDLY 7-DAY REMINDER · DAY 83',
+        badgeColor: '#2563eb',
+        title: 'Just a Friendly Check-In — 7 Days Left to Keep Your Data',
         greeting: p.customerName,
         bodyHtml: `
-          <p style="color:#991b1b;font-weight:700;">VMs and all data for ${p.planName} (VPS #${p.vpsId}) will be PERMANENTLY DELETED in 7 days on ${del.utc} (${del.usCentral}) unless the full outstanding balance is paid.</p>
-          ${Number(p.totalDue) > 0 ? renderLedgerBox(p) : `<p>Resubscribe and settle your plan before ${del.utc} to restore access and prevent permanent data loss.</p>`}
-          <p><strong>Once permanently deleted at Day 90, data, disks, and backups cannot be recovered under any circumstances.</strong></p>`,
-        ctaLabel: Number(p.totalDue) > 0 ? `Pay $${Number(p.totalDue).toFixed(2)} Before Deletion` : 'Resubscribe Before Deletion',
+          <p>We wanted to reach out with a quick, friendly reminder about your <strong>${p.planName}</strong> server (VPS #${p.vpsId}). Your files and server configuration have been safely stored for you, and the 90-day retention period is scheduled to end in <strong>7 days</strong> on <strong>${del.utc} (${del.usCentral})</strong>.</p>
+          ${Number(p.totalDue) > 0 ? renderLedgerBox(p) : `<p>If you'd like to keep your server and files, you can easily resubscribe anytime before <strong>${del.utc}</strong> and everything will be ready to go again.</p>`}
+          <p>If you still need your server or data, simply settle the balance before that date to restore full access smoothly. Please note that after Day 90, our system automatically removes paused instances and storage, and data can no longer be restored once removed.</p>
+          <p>Need help or have a question? Just reply to our support team — we're always happy to help.</p>`,
+        ctaLabel: Number(p.totalDue) > 0 ? `Pay $${Number(p.totalDue).toFixed(2)} & Keep My Data` : 'Resubscribe & Restore My Server',
         ctaUrl: p.actionUrl,
       }),
     };
@@ -227,17 +229,17 @@ export const LIFECYCLE_TEMPLATES = {
   FINAL_DEFAULTER_D90(p) {
     const del = formatBillingTimestamps(p.deletedAt || new Date());
     return {
-      subject: `FINAL NOTICE: Account Marked Defaulter — VMs Permanently Deleted (Invoice #${p.invoiceNumber})`,
+      subject: `Day 90 Retention Complete — Account Closed & Final Statement (Invoice #${p.invoiceNumber})`,
       html: renderLayout({
-        badgeText: 'TERMINATED / DEFAULTER · DAY 90',
-        badgeColor: '#7f1d1d',
-        title: 'Day 90 Reached — Permanent Deletion Executed & Account Marked Defaulter',
+        badgeText: 'DAY 90 RETENTION COMPLETE',
+        badgeColor: '#475569',
+        title: '90-Day Retention Period Ended — Final Statement Attached',
         greeting: p.customerName,
         bodyHtml: `
-          <p>Your account for <strong>${p.planName}</strong> (VPS #${p.vpsId}) remained unpaid through Day 90 (${del.utc} / ${del.usCentral}).</p>
+          <p>Your 90-day retention window for <strong>${p.planName}</strong> (VPS #${p.vpsId}) concluded on <strong>${del.utc} (${del.usCentral})</strong>.</p>
           ${renderLedgerBox(p)}
-          <p>Per company policy, all virtual machines, attached storage data, and backups/snapshots have been permanently scheduled/purged${p.dryRun ? ' <em>(DRY-RUN VERIFICATION MODE)</em>' : ''}, and your account status has been marked <strong>TERMINATED / DEFAULTER</strong>.</p>
-          <p>Your billing login and invoice history remain accessible. Payment after deletion cannot restore deleted data; a new VPS must be provisioned.</p>`,
+          <p>In accordance with our 90-day retention policy, the paused virtual machines, attached storage, and backups have been removed${p.dryRun ? ' <em>(DRY-RUN VERIFICATION MODE)</em>' : ''}, and this subscription has been closed as <strong>TERMINATED / DEFAULTER</strong>.</p>
+          <p>Your portal login and invoice history remain available for your records. If you ever want to spin up a fresh VPS with us in the future, you're always welcome back.</p>`,
         ctaLabel: 'View Final Invoice History',
         ctaUrl: p.actionUrl,
       }),

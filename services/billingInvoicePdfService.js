@@ -346,7 +346,7 @@ export function buildItemizedInvoicePdfBuffer({
               }]
             : []),
           ...(Number(penaltyAmount) > 0
-            ? [{ description: 'Late Payment Penalty (10% on Total Outstanding per Terms)', amount: Number(penaltyAmount) }]
+            ? [{ description: 'Late Payment Fee (10% Flat Monthly Fee — Non-Compounding)', amount: Number(penaltyAmount) }]
             : []),
         ];
 
@@ -375,7 +375,7 @@ export function buildItemizedInvoicePdfBuffer({
   textRight(562, y, `$${Number(subtotal).toFixed(2)}`, 9.5, true, C.darkSlate);
   y -= 17;
 
-  text(350, y, 'Late Payment Penalty (10%):', 9.5, false, Number(penaltyAmount) > 0 ? C.roseText : C.mutedSlate);
+  text(350, y, 'Late Payment Fee (10% Flat):', 9.5, false, Number(penaltyAmount) > 0 ? C.roseText : C.mutedSlate);
   textRight(562, y, `$${Number(penaltyAmount).toFixed(2)}`, 9.5, true, Number(penaltyAmount) > 0 ? C.roseText : C.darkSlate);
   y -= 26;
 
@@ -388,11 +388,11 @@ export function buildItemizedInvoicePdfBuffer({
   // --------------------------------------------------------------------------
   const footerY = Math.min(y - 44, 148);
   hline(40, 572, footerY + 14, C.border, 0.8);
-  text(40, footerY, 'BILLING, PENALTY & DAY-90 DELETION POLICY NOTICE', 8.5, true, C.accentBlue);
-  text(40, footerY - 14, '1. Subscribed accounts receive a 3-day penalty-free grace window after renewal (Day 30 to Day 33).', 8, false, C.mutedSlate);
-  text(40, footerY - 26, '2. At Day 33, unpaid VMs are powered off and a 10% compounding penalty applies at Day 33, Day 60, and Day 90.', 8, false, C.mutedSlate);
-  text(40, footerY - 38, '3. Company Policy: All VMs, block storage, and snapshots are PERMANENTLY DELETED at Day 90 regardless of state.', 8, false, C.mutedSlate);
-  text(40, footerY - 50, '4. Data cannot be recovered after Day 90 deletion. Link to Terms of Contract: https://www.atechconsult.com/Terms&Conditions', 8, false, C.mutedSlate);
+  text(40, footerY, 'BILLING, LATE FEE & DAY-90 RETENTION POLICY NOTICE', 8.5, true, C.accentBlue);
+  text(40, footerY - 14, '1. Automatic renewal is attempted up to 3 times (every 6 hours) while VMs stay online with $0 late fee.', 8, false, C.mutedSlate);
+  text(40, footerY - 26, '2. If all 3 attempts fail, VMs are paused and a flat 10% non-compounding monthly late fee applies at Day 30, 60, and 90.', 8, false, C.mutedSlate);
+  text(40, footerY - 38, '3. Retention Policy: Paused VMs, block storage, and snapshots are safely held until Day 90, then permanently removed.', 8, false, C.mutedSlate);
+  text(40, footerY - 50, '4. Data cannot be recovered after Day 90 removal. Terms of Contract: https://www.atechconsult.com/Terms&Conditions', 8, false, C.mutedSlate);
   if (payUrl) {
     text(40, footerY - 64, `Billing Portal: ${String(payUrl).slice(0, 86)}`, 8, true, C.accentBlue);
   }

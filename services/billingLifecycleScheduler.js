@@ -22,6 +22,7 @@ import {
   roundHalfUp2,
   calculateCheckpoint,
   addExactUtcDays,
+  addExactUtcHours,
   buildIdempotencyKey,
   signBillingActionToken,
 } from '../lib/billingPenaltyEngine.js';
@@ -273,7 +274,7 @@ async function createOrGetInvoiceWithPdf({
   if (Number(penaltyAmount) > 0) {
     lines.push({
       lineType: 'LATE_PENALTY',
-      description: `Late Payment Penalty (${Math.round(policy.penalty_rate * 100)}% on Total Outstanding)`,
+      description: `Late Payment Fee (${Math.round(policy.penalty_rate * 100)}% Flat Monthly Fee — Non-Compounding)`,
       amount: roundHalfUp2(penaltyAmount),
     });
   }
@@ -635,16 +636,17 @@ export async function executeLifecycleJob({
       policy,
       actorJob,
       chargeAdapter,
+      vmAdapter,
       skipSmtp,
     });
   }
 
   // --------------------------------------------------------------------------
-  // 3. DAY 31 & DAY 32 — Grace Period Auto-Charge Retries (no penalty)
+  // 3. DAY 30 RETRIES (+6h & +12h) — Up to 3 Auto-Charge Tries Before Suspension
   // --------------------------------------------------------------------------
   if (jobType === 'GRACE_RETRY_1' || jobType === 'GRACE_RETRY_2') {
     if (!isSubscribedPathA || sub.status !== 'GRACE') {
-      return { skipped: true, reason: `Subscription no longer in GRACE (${sub.status}).` };
+      return { skipped: true, reason: `Subscription no longer in retry window (${sub.status}).` };
     }
     const attemptNumber = jobType === 'GRACE_RETRY_1' ? 2 : 3;
     const invRows = await prisma.$queryRawUnsafe(
@@ -681,16 +683,18 @@ export async function executeLifecycleJob({
       policy,
       actorJob,
       chargeAdapter,
+      vmAdapter,
       skipSmtp,
     });
   }
 
   // --------------------------------------------------------------------------
-  // 4. DAY 33 — Grace Expired: Power OFF VMs, Lock Usage, Apply 10% Penalty ($7.69)
+  // 4. DAY 30 (AFTER 3 FAILED RETRIES) — Power OFF VMs, Lock Usage, Apply Flat 10% Fee ($7.69)
+  //    Supports both DAY30_SUSPEND and legacy DAY33_SUSPEND jobType names.
   // --------------------------------------------------------------------------
-  if (jobType === 'DAY33_SUSPEND') {
+  if (jobType === 'DAY30_SUSPEND' || jobType === 'DAY33_SUSPEND') {
     if (!isSubscribedPathA || !['GRACE', 'RENEWAL_NOTICE'].includes(sub.status)) {
-      return { skipped: true, reason: `Subscription not eligible for Day 33 suspension (${sub.status}).` };
+      return { skipped: true, reason: `Subscription not eligible for Day 30 suspension (${sub.status}).` };
     }
 
     const powerRes = await powerOffCustomerVms(sub, { vmAdapter });
@@ -701,7 +705,7 @@ export async function executeLifecycleJob({
 
     const { invoice, pdf } = await createOrGetInvoiceWithPdf({
       sub,
-      checkpoint: 'DAY_33',
+      checkpoint: 'DAY_30_OVERDUE',
       previousBalance: calc.previousOutstanding,
       newCharge: calc.newCharge,
       subtotal: calc.subtotal,
@@ -713,7 +717,7 @@ export async function executeLifecycleJob({
       policy,
     });
 
-    await persistPenaltyRow({ sub, invoice, checkpointDay: 33, calc, penaltyRate: r });
+    await persistPenaltyRow({ sub, invoice, checkpointDay: 30, calc, penaltyRate: r });
 
     await prisma.$executeRawUnsafe(
       `UPDATE [dbo].[Billing_Subscriptions]
@@ -1144,7 +1148,7 @@ export async function executeLifecycleJob({
 // ------------------------------------------------------------------------------
 // Helper: Idempotent Renewal Charge Attempt (Day 30 / 31 / 32)
 // ------------------------------------------------------------------------------
-async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, actorJob, chargeAdapter, skipSmtp }) {
+async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, actorJob, chargeAdapter, vmAdapter = null, skipSmtp }) {
   const idemKey = buildIdempotencyKey('pay', sub.customer_id, invoice.invoice_id, attemptNumber);
   const existingPay = await prisma.$queryRawUnsafe(
     `SELECT TOP 1 * FROM [dbo].[Billing_Payments] WHERE idempotency_key = @P1`,
@@ -1199,7 +1203,7 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
       newCycleStart.toISOString(),
       nextRenewalAt.toISOString()
     );
-    await cancelPendingJobsForSubscription(sub.subscription_id, ['GRACE_RETRY_1', 'GRACE_RETRY_2', 'DAY33_SUSPEND']);
+    await cancelPendingJobsForSubscription(sub.subscription_id, ['GRACE_RETRY_1', 'GRACE_RETRY_2', 'DAY30_SUSPEND', 'DAY33_SUSPEND']);
 
     const refreshed = await getLifecycleSubscription(sub.subscription_id);
     await scheduleInitialCycleJobs(refreshed, policy);
@@ -1263,8 +1267,13 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
     return { ok: true, status: 'ACTIVE', charged: amount, nextRenewalAt: nextRenewalAt.toISOString() };
   }
 
-  // FAILURE on Day 30 -> Enter 3-day grace window (DO NOT suspend, $0 penalty)
-  const graceEndsAt = addExactUtcDays(sub.renewal_at, policy.grace_period_days);
+  // FAILURE on Day 30 -> Run up to 3 automatic retries spaced 6 hours apart (0h, +6h, +12h).
+  // VMs remain active during the 12-hour retry window with $0 penalty; as soon as Attempt #3 fails,
+  // immediately suspend VMs and apply the flat 10% late fee (no 3-day grace window).
+  const retryMaxAttempts = Math.max(1, Number(policy.retry_max_attempts || 3));
+  const retryIntervalHours = Math.max(1, Number(policy.retry_interval_hours || 6));
+  const retryWindowEndsAt = addExactUtcHours(sub.renewal_at, retryIntervalHours * (retryMaxAttempts - 1));
+
   if (attemptNumber === 1) {
     await prisma.$executeRawUnsafe(
       `UPDATE [dbo].[Billing_Subscriptions]
@@ -1274,28 +1283,22 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
            updated_at = SYSUTCDATETIME()
        WHERE subscription_id = @P1`,
       sub.subscription_id,
-      graceEndsAt.toISOString(),
+      retryWindowEndsAt.toISOString(),
       amount
     );
 
-    // Schedule retries (Day 31, Day 32) & Day 33 suspension
+    // Schedule Retry #2 (+6h) and Retry #3 (+12h)
     await enqueueBillingJob({
       subscriptionId: sub.subscription_id,
       jobType: 'GRACE_RETRY_1',
-      runAt: addExactUtcDays(sub.renewal_at, 1),
+      runAt: addExactUtcHours(sub.renewal_at, retryIntervalHours),
       idempotencyKey: buildIdempotencyKey('job', sub.subscription_id, cycleKey, 'GRACE_RETRY_1'),
     });
     await enqueueBillingJob({
       subscriptionId: sub.subscription_id,
       jobType: 'GRACE_RETRY_2',
-      runAt: addExactUtcDays(sub.renewal_at, 2),
+      runAt: addExactUtcHours(sub.renewal_at, retryIntervalHours * 2),
       idempotencyKey: buildIdempotencyKey('job', sub.subscription_id, cycleKey, 'GRACE_RETRY_2'),
-    });
-    await enqueueBillingJob({
-      subscriptionId: sub.subscription_id,
-      jobType: 'DAY33_SUSPEND',
-      runAt: graceEndsAt,
-      idempotencyKey: buildIdempotencyKey('job', sub.subscription_id, cycleKey, 'DAY33_SUSPEND'),
     });
 
     const actionUrl = buildActionUrl({
@@ -1315,7 +1318,9 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
         planName: sub.plan_name,
         vpsId: sub.vps_id,
         amount,
-        graceEndsAt,
+        graceEndsAt: retryWindowEndsAt,
+        retryIntervalHours,
+        retryMaxAttempts,
         failureReason: chargeRes.failureMessage,
         actionUrl,
       },
@@ -1335,9 +1340,11 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
       payload: {
         amount,
         attemptNumber,
+        retryIntervalHours,
+        retryMaxAttempts,
         failureCode: chargeRes.failureCode,
         failureMessage: chargeRes.failureMessage,
-        graceEndsAt: graceEndsAt.toISOString(),
+        retryWindowEndsAt: retryWindowEndsAt.toISOString(),
         vmsSuspended: false,
       },
     });
@@ -1351,9 +1358,20 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
       actorJob,
       payload: { amount, attemptNumber, failureCode: chargeRes.failureCode, failureMessage: chargeRes.failureMessage },
     });
+
+    // All 3 retry attempts exhausted -> immediately suspend VMs & apply flat 10% late fee
+    if (attemptNumber >= retryMaxAttempts) {
+      return executeBillingLifecycleJob({
+        subscriptionId: sub.subscription_id,
+        jobType: 'DAY30_SUSPEND',
+        actorJob,
+        vmAdapter,
+        skipSmtp,
+      });
+    }
   }
 
-  return { ok: false, status: 'GRACE', attemptNumber, graceEndsAt: graceEndsAt.toISOString(), failureCode: chargeRes.failureCode };
+  return { ok: false, status: 'GRACE', attemptNumber, graceEndsAt: retryWindowEndsAt.toISOString(), failureCode: chargeRes.failureCode };
 }
 
 async function persistPenaltyRow({ sub, invoice, checkpointDay, calc, penaltyRate }) {

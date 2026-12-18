@@ -122,10 +122,10 @@ export default function BillingOverdueBanner({ onOpenBilling }: BillingOverdueBa
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-extrabold tracking-tight">
               {isGrace
-                ? `Renewal Payment Failed — 3-Day Penalty-Free Grace Period (${banner.planName})`
+                ? `Renewal Retry in Progress — No Late Fee (${banner.planName})`
                 : isExpired
-                ? `Subscription Expired — VMs Powered Off (${banner.planName})`
-                : `Payment Overdue ($${Number(banner.outstandingBalance).toFixed(2)} USD) — VMs & Storage Locked`}
+                ? `Subscription Ended — VMs Paused (${banner.planName})`
+                : `Balance Due ($${Number(banner.outstandingBalance).toFixed(2)} USD) — VMs Temporarily Paused`}
             </span>
             {banner.deletionScheduledAt && !isGrace && (
               <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-600 text-white">
@@ -137,18 +137,18 @@ export default function BillingOverdueBanner({ onOpenBilling }: BillingOverdueBa
           <p className="text-xs opacity-90 leading-relaxed">
             {isGrace && banner.graceEndsAt ? (
               <>
-                Your VMs remain active with <strong>$0 penalty</strong> until{' '}
-                <strong>{formatUtcAndCentral(banner.graceEndsAt)}</strong>. Please settle{' '}
-                <strong>${Number(banner.outstandingBalance).toFixed(2)}</strong> to avoid VM suspension and a 10% late fee.
+                Your VMs remain online with <strong>$0 late fee</strong> while we run up to 3 automatic payment retries (every 6 hours, until{' '}
+                <strong>{formatUtcAndCentral(banner.graceEndsAt)}</strong>). You can settle{' '}
+                <strong>${Number(banner.outstandingBalance).toFixed(2)}</strong> anytime to avoid a pause and a flat 10% monthly late fee.
               </>
             ) : (
               <>
-                All VM controls, storage, and API actions for <strong>{banner.vmName || `VPS #${banner.vpsId}`}</strong> are locked.
+                Controls and storage for <strong>{banner.vmName || `VPS #${banner.vpsId}`}</strong> are temporarily paused while your data stays safely preserved.
                 {banner.deletionScheduledAt ? (
                   <>
                     {' '}
-                    Per company policy, all VMs and data will be <strong>permanently deleted</strong> on{' '}
-                    <strong>{formatUtcAndCentral(banner.deletionScheduledAt)}</strong> unless settled before that time.
+                    Please settle the balance before{' '}
+                    <strong>{formatUtcAndCentral(banner.deletionScheduledAt)}</strong> (Day 90 retention date) to keep your data and restore full access smoothly.
                   </>
                 ) : null}
               </>

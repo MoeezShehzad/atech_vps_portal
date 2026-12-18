@@ -1,8 +1,9 @@
 // ==============================================================================
 // Unit Test Suite: tests/billingLifecycle.test.mjs
-// Covers: Half-up penalty Excel model (7.69 / 16.15 / 25.45), cancellation
-//         freeze, exact UTC DST & leap-day math, signed links, PDF 1.4 output,
-//         all 11 email templates, idempotency keys, and PII/secret redaction.
+// Covers: Non-compounding flat 10% late-fee model (7.69 / 15.38 / 23.07),
+//         3x6h automatic retries, cancellation freeze, exact UTC DST & leap-day
+//         math, signed links, PDF 1.4 output, all 11 friendly email templates,
+//         idempotency keys, and PII/secret redaction.
 // Run: node tests/billingLifecycle.test.mjs
 // ==============================================================================
 
@@ -12,6 +13,7 @@ import {
   calculateCheckpoint,
   simulatePathASchedule,
   addExactUtcDays,
+  addExactUtcHours,
   buildIdempotencyKey,
   signBillingActionToken,
   verifyBillingActionToken,
@@ -29,15 +31,15 @@ function test(name, fn) {
 
 console.log('\nRunning Automated VPS Billing Lifecycle Unit Tests...\n');
 
-// 1. Worked Excel Model: P = $6.99, r = 10%
-test('PATH A worked example reproduces Day 33 ($7.69), Day 60 ($16.15), Day 90 ($25.45)', () => {
+// 1. Worked Excel Model (Non-Compounding Flat 10%): P = $6.99, r = 10%
+test('PATH A non-compounding model reproduces Day 30 ($7.69), Day 60 ($15.38), Day 90 ($23.07)', () => {
   const res = simulatePathASchedule({ packagePrice: 6.99, penaltyRate: 0.10 });
-  assert.deepEqual(res.ledger[0], { day: 33, previousOutstanding: 0.00, newCharge: 6.99, subtotal: 6.99, penalty: 0.70, totalDue: 7.69 });
-  assert.deepEqual(res.ledger[1], { day: 60, previousOutstanding: 7.69, newCharge: 6.99, subtotal: 14.68, penalty: 1.47, totalDue: 16.15 });
-  assert.deepEqual(res.ledger[2], { day: 90, previousOutstanding: 16.15, newCharge: 6.99, subtotal: 23.14, penalty: 2.31, totalDue: 25.45 });
+  assert.deepEqual(res.ledger[0], { day: 30, previousOutstanding: 0.00, newCharge: 6.99, subtotal: 6.99, penalty: 0.70, totalDue: 7.69 });
+  assert.deepEqual(res.ledger[1], { day: 60, previousOutstanding: 7.69, newCharge: 6.99, subtotal: 14.68, penalty: 0.70, totalDue: 15.38 });
+  assert.deepEqual(res.ledger[2], { day: 90, previousOutstanding: 15.38, newCharge: 6.99, subtotal: 22.37, penalty: 0.70, totalDue: 23.07 });
   assert.equal(res.totalPackageCharges, 20.97);
-  assert.equal(res.totalPenalties, 4.48);
-  assert.equal(res.finalDue, 25.45);
+  assert.equal(res.totalPenalties, 2.10);
+  assert.equal(res.finalDue, 23.07);
 });
 
 // 2. Half-up rounding tie-breaking
@@ -49,15 +51,17 @@ test('roundHalfUp2 handles binary float ties strictly half-up', () => {
   assert.equal(roundHalfUp2(23.14 * 0.10), 2.31);
 });
 
-// 3. Payment inside grace (Day 30-33) carries $0 penalty
-test('Payment inside grace period carries zero penalty', () => {
+// 3. Payment during the 12-hour retry window carries $0 late fee
+test('Payment during 3x6h retry window carries zero late fee and schedules exact +6h / +12h retries', () => {
   const noPenalty = calculateCheckpoint({ previousOutstanding: 0, packagePrice: 6.99, penaltyRate: 0 });
   assert.equal(noPenalty.penalty, 0);
   assert.equal(noPenalty.totalDue, 6.99);
+  assert.equal(addExactUtcHours('2026-03-31T14:23:17.000Z', 6).toISOString(), '2026-03-31T20:23:17.000Z');
+  assert.equal(addExactUtcHours('2026-03-31T14:23:17.000Z', 12).toISOString(), '2026-04-01T02:23:17.000Z');
 });
 
-// 4. Cancellation after Day 33 (e.g. Day 45) freezes balance at $7.69
-test('Cancellation after Day 33 freezes balance at $7.69 and blocks Day 60/90 charges', () => {
+// 4. Cancellation after Day 30 (e.g. Day 45) freezes balance at $7.69
+test('Cancellation after Day 30 freezes balance at $7.69 and blocks Day 60/90 charges', () => {
   const res = simulatePathASchedule({ packagePrice: 6.99, penaltyRate: 0.10, cancelledAtDay: 45 });
   assert.equal(res.ledger.length, 1);
   assert.equal(res.finalDue, 7.69);
@@ -102,8 +106,8 @@ test('Signed payment action tokens verify cleanly and reject tampered tokens', (
   assert.throws(() => verifyBillingActionToken(tok + 'tampered'));
 });
 
-// 9. Native PDF 1.4 invoice includes base, previous balance, penalty, total, and Day 90 deletion date
-test('Itemized PDF invoice generates valid PDF 1.4 containing Day 60 breakdown ($16.15) & deletion date', () => {
+// 9. Native PDF 1.4 invoice includes base, previous balance, flat 10% fee, total, and Day 90 date
+test('Itemized PDF invoice generates valid PDF 1.4 containing Day 60 breakdown ($15.38) & retention date', () => {
   const buf = buildItemizedInvoicePdfBuffer({
     invoiceNumber: 'ATC-2026-TEST-D60',
     status: 'OVERDUE',
@@ -118,17 +122,17 @@ test('Itemized PDF invoice generates valid PDF 1.4 containing Day 60 breakdown (
     previousBalance: 7.69,
     newCharge: 6.99,
     subtotal: 14.68,
-    penaltyAmount: 1.47,
-    totalDue: 16.15,
+    penaltyAmount: 0.70,
+    totalDue: 15.38,
   });
   const text = buf.toString('utf8');
   assert.ok(text.startsWith('%PDF-1.4\n'), 'Must start with %PDF-1.4 header');
   assert.ok(text.includes('%%EOF'), 'Must contain %%EOF trailer');
   assert.ok(text.includes('$7.69'), 'Must include previous balance');
   assert.ok(text.includes('$6.99'), 'Must include new cycle charge');
-  assert.ok(text.includes('$1.47'), 'Must include 10% penalty');
-  assert.ok(text.includes('$16.15'), 'Must include total due');
-  assert.ok(text.includes('PERMANENT DATA DELETION DATE'), 'Must state Day 90 deletion date');
+  assert.ok(text.includes('$0.70'), 'Must include flat 10% late fee');
+  assert.ok(text.includes('$15.38'), 'Must include total due');
+  assert.ok(text.includes('every 6 hours'), 'Must state 3x6h retry policy in footer');
 });
 
 // 10. All 11 required email templates render with ATC logo & Terms link
@@ -159,8 +163,8 @@ test('All 11 billing lifecycle email templates render cleanly with ATC branding 
     previousBalance: 7.69,
     newCharge: 6.99,
     subtotal: 14.68,
-    penalty: 1.47,
-    totalDue: 16.15,
+    penalty: 0.70,
+    totalDue: 15.38,
     outstandingBalance: 7.69,
     actionUrl: 'https://www.atechconsult.com/dashboard?tab=billing',
   };
@@ -171,6 +175,9 @@ test('All 11 billing lifecycle email templates render cleanly with ATC branding 
     assert.ok(out.html.includes('ATC_Logo.png'), `Missing ATC logo in ${key}`);
     assert.ok(out.html.includes('Terms&Conditions'), `Missing Terms link in ${key}`);
   }
+  const day83 = LIFECYCLE_TEMPLATES.DELETION_WARNING_D83(sample);
+  assert.ok(!day83.subject.includes('FINAL WARNING'), 'Day 83 subject must use friendly non-harsh wording');
+  assert.ok(!day83.html.includes('PERMANENTLY DELETED'), 'Day 83 body must use friendly non-harsh wording');
 });
 
 // 11. Audit PII masking & PCI secret scrubbing
