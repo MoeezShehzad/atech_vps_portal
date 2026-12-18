@@ -18,6 +18,7 @@ import {
 } from '../services/stripeService.js';
 import { sendInvoiceReceiptEmail, sendPaymentFailedEmail } from '../services/emailService.js';
 import { gracefulSuspendSubscription } from '../services/billingRetentionService.js';
+import { enrollPortalSubscription } from '../services/billingLifecycleScheduler.js';
 
 // In-process concurrency guard to prevent parallel double-spend requests on the same PaymentIntent
 const inFlightPaymentIntents = new Set();
@@ -442,13 +443,15 @@ export async function processCardPayment(req, res) {
         return { duplicate: true };
       }
 
+      const renewalDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
       const sub = await tx.subscription.create({
         data: {
           userId,
           planId: plan.planId,
           status: 'ACTIVE',
           startDate: now,
-          endDate: new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000),
+          nextBillingDate: renewalDate,
+          endDate: renewalDate,
           monthlyPrice: isYearly ? Number((paidAmount / 12).toFixed(2)) : paidAmount,
           currency: 'USD',
         },
@@ -530,6 +533,12 @@ export async function processCardPayment(req, res) {
       planName: plan.name,
       currency: 'USD',
     }).catch((mailErr) => console.warn('[Invoice Receipt Email Warning]:', mailErr.message));
+
+    // 7.5 Auto-Enroll into Automated Billing Lifecycle Scheduler (Day 23 reminder + exact-UTC Day 30 renewal)
+    //     Non-blocking so checkout response is never disrupted even if scheduler DB is busy.
+    enrollPortalSubscription(subscription.subscriptionId).catch((enrollErr) =>
+      console.warn('[BillingLifecycle Auto-Enroll Warning]:', enrollErr.message)
+    );
 
     return res.status(200).json({
       success: true,
