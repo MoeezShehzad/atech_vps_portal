@@ -40,13 +40,36 @@ const WORKER_ID = `billing-worker-${os.hostname()}-${process.pid}`;
 export async function getLifecycleSubscription(subscriptionId) {
   await ensureBillingLifecycleSchema();
   const rows = await prisma.$queryRawUnsafe(
-    `SELECT s.*, u.email AS customer_email, u.full_name AS customer_name, u.legal_hold AS user_legal_hold, u.billing_status AS user_billing_status
+    `SELECT s.*,
+            COALESCE(NULLIF(s.vps_id, 0), vm.vm_id, 0) AS live_vps_id,
+            COALESCE(vm.vm_name, s.vm_name) AS live_vm_name,
+            u.email AS customer_email,
+            u.full_name AS customer_name,
+            u.legal_hold AS user_legal_hold,
+            u.billing_status AS user_billing_status
      FROM [dbo].[Billing_Subscriptions] s
      JOIN [dbo].[Users] u ON u.user_id = s.customer_id
+     OUTER APPLY (
+       SELECT TOP 1 v.vm_id, v.vm_name
+       FROM [dbo].[VirtualMachines] v
+       WHERE s.source_subscription_id IS NOT NULL
+         AND v.subscription_id = s.source_subscription_id
+         AND v.status NOT IN ('TERMINATED')
+       ORDER BY v.vm_id DESC
+     ) vm
      WHERE s.subscription_id = @P1`,
     Number(subscriptionId)
   );
-  return rows?.[0] || null;
+  const row = rows?.[0] || null;
+  if (row) {
+    if (row.live_vps_id && Number(row.vps_id) !== Number(row.live_vps_id)) {
+      row.vps_id = Number(row.live_vps_id);
+    }
+    if (row.live_vm_name) {
+      row.vm_name = row.live_vm_name;
+    }
+  }
+  return row;
 }
 
 function buildActionUrl({ customerId, subscriptionId, invoiceId = null, action = 'PAY_INVOICE', ttlHours = 72 }) {
@@ -147,6 +170,7 @@ export async function resolveOriginalSubscribedPackage(customerId) {
  * Automatically resolves original subscribed plan & specs from DB when not explicitly provided.
  */
 export async function createLifecycleSubscription({
+  sourceSubscriptionId = null,
   customerId,
   vpsId,
   vmName,
@@ -156,6 +180,7 @@ export async function createLifecycleSubscription({
   packagePrice,
   autoRenew = true,
   cycleStartedAt = new Date(),
+  renewalAt: explicitRenewalAt = null,
   isTestScenario = false,
   scenarioTag = null,
 }) {
@@ -168,17 +193,19 @@ export async function createLifecycleSubscription({
   const resolvedPrice = packagePrice ?? originalPkg?.packagePrice ?? 6.99;
 
   const start = cycleStartedAt instanceof Date ? cycleStartedAt : new Date(cycleStartedAt);
-  const renewalAt = addExactUtcDays(start, policy.billing_cycle_days);
+  const renewalAt = explicitRenewalAt
+    ? (explicitRenewalAt instanceof Date ? explicitRenewalAt : new Date(explicitRenewalAt))
+    : addExactUtcDays(start, policy.billing_cycle_days);
 
   const inserted = await prisma.$queryRawUnsafe(
     `INSERT INTO [dbo].[Billing_Subscriptions]
-       (customer_id, vps_id, vm_name, plan_id, plan_name, plan_specs, package_price, auto_renew, status,
+       (source_subscription_id, customer_id, vps_id, vm_name, plan_id, plan_name, plan_specs, package_price, auto_renew, status,
         cycle_started_at, renewal_at, outstanding_balance, is_test_scenario, scenario_tag)
      OUTPUT INSERTED.subscription_id
-     VALUES (@P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, CAST(@P10 AS DATETIME2(3)), CAST(@P11 AS DATETIME2(3)), 0.00, @P12, @P13)`,
+     VALUES (@P14, @P1, @P2, @P3, @P4, @P5, @P6, @P7, @P8, @P9, CAST(@P10 AS DATETIME2(3)), CAST(@P11 AS DATETIME2(3)), 0.00, @P12, @P13)`,
     Number(customerId),
-    Number(vpsId),
-    vmName || originalPkg?.vmName || `vps-${vpsId}`,
+    Number(vpsId || 0),
+    vmName || originalPkg?.vmName || (vpsId ? `vps-${vpsId}` : 'Pending VM Provisioning'),
     Number(resolvedPlanId),
     String(resolvedPlanName),
     String(resolvedPlanSpecs).slice(0, 255),
@@ -188,13 +215,140 @@ export async function createLifecycleSubscription({
     start.toISOString(),
     renewalAt.toISOString(),
     isTestScenario ? 1 : 0,
-    scenarioTag ? String(scenarioTag).slice(0, 64) : null
+    scenarioTag ? String(scenarioTag).slice(0, 64) : null,
+    sourceSubscriptionId ? Number(sourceSubscriptionId) : null
   );
 
   const subId = Number(inserted[0].subscription_id);
   const sub = await getLifecycleSubscription(subId);
   await scheduleInitialCycleJobs(sub, policy);
   return sub;
+}
+
+/**
+ * Idempotently enrolls a real production subscription from [dbo].[Subscriptions]
+ * into [dbo].[Billing_Subscriptions] + [dbo].[Billing_Scheduled_Jobs].
+ * Uses `nextBillingDate || endDate` as the authoritative exact-UTC renewal timestamp.
+ * Safe to call repeatedly (unique index on source_subscription_id guarantees zero duplicates).
+ */
+export async function enrollPortalSubscription(
+  sourceSubscriptionId,
+  { dryRun = false, includePastDue = false, now = new Date() } = {}
+) {
+  await ensureBillingLifecycleSchema();
+  const policy = await getBillingPolicy();
+
+  const portalSub = await prisma.subscription.findUnique({
+    where: { subscriptionId: Number(sourceSubscriptionId) },
+    include: {
+      user: { select: { userId: true, email: true, fullName: true } },
+      plan: true,
+      virtualMachines: {
+        where: { status: { notIn: ['TERMINATED'] } },
+        orderBy: { vmId: 'desc' },
+      },
+    },
+  });
+
+  if (!portalSub) {
+    return { skipped: true, reason: 'SUBSCRIPTION_NOT_FOUND', sourceSubscriptionId: Number(sourceSubscriptionId) };
+  }
+  if (String(portalSub.status || '').toUpperCase() !== 'ACTIVE') {
+    return {
+      skipped: true,
+      reason: `STATUS_NOT_ACTIVE (${portalSub.status})`,
+      sourceSubscriptionId: portalSub.subscriptionId,
+      customerEmail: portalSub.user?.email,
+    };
+  }
+
+  // Idempotency check by source_subscription_id
+  const existingRows = await prisma.$queryRawUnsafe(
+    `SELECT TOP 1 * FROM [dbo].[Billing_Subscriptions] WHERE source_subscription_id = @P1`,
+    portalSub.subscriptionId
+  );
+  if (Array.isArray(existingRows) && existingRows.length > 0) {
+    return {
+      alreadyEnrolled: true,
+      sourceSubscriptionId: portalSub.subscriptionId,
+      lifecycleSubscriptionId: existingRows[0].subscription_id,
+      customerEmail: portalSub.user?.email,
+      renewalAt: existingRows[0].renewal_at,
+    };
+  }
+
+  const cycleStart = portalSub.startDate ? new Date(portalSub.startDate) : new Date(now);
+  const rawRenewal = portalSub.nextBillingDate || portalSub.endDate;
+  const renewalAt = rawRenewal ? new Date(rawRenewal) : addExactUtcDays(cycleStart, policy.billing_cycle_days);
+  const day23At = addExactUtcDays(renewalAt, -policy.pre_renewal_notice_days);
+
+  if (renewalAt.getTime() <= now.getTime() && !includePastDue) {
+    return {
+      skipped: true,
+      reason: 'PAST_DUE_SKIPPED',
+      sourceSubscriptionId: portalSub.subscriptionId,
+      customerEmail: portalSub.user?.email,
+      planName: portalSub.plan?.name || 'VPS Plan',
+      renewalAt: renewalAt.toISOString(),
+    };
+  }
+
+  const vm = portalSub.virtualMachines?.[0] || null;
+  const plan = portalSub.plan;
+  const planSpecs = plan
+    ? `${plan.cpuCores} vCPU | ${plan.ramGb} GB RAM | ${plan.storageGb} GB ${plan.storageType || 'SSD'}`
+    : 'Dedicated SSD Cloud Virtual Server';
+  const packagePrice = roundHalfUp2(Number(portalSub.monthlyPrice || plan?.monthlyPrice || 6.99));
+
+  const summary = {
+    sourceSubscriptionId: portalSub.subscriptionId,
+    customerId: portalSub.userId,
+    customerEmail: portalSub.user?.email || '',
+    customerName: portalSub.user?.fullName || '',
+    vpsId: vm?.vmId || 0,
+    vmName: vm?.vmName || 'Pending VM Provisioning',
+    planId: portalSub.planId,
+    planName: plan?.name || 'VPS Basic',
+    planSpecs,
+    packagePrice,
+    cycleStartedAt: cycleStart.toISOString(),
+    renewalAt: renewalAt.toISOString(),
+    day23At: day23At.toISOString(),
+    day23WillFireImmediately: day23At.getTime() <= now.getTime(),
+  };
+
+  if (dryRun) {
+    return { dryRun: true, wouldEnroll: true, ...summary };
+  }
+
+  // Also backfill Subscriptions.next_billing_date if it was NULL so DB stays consistent
+  if (!portalSub.nextBillingDate) {
+    await prisma.subscription.update({
+      where: { subscriptionId: portalSub.subscriptionId },
+      data: { nextBillingDate: renewalAt },
+    }).catch(() => {});
+  }
+
+  const created = await createLifecycleSubscription({
+    sourceSubscriptionId: portalSub.subscriptionId,
+    customerId: portalSub.userId,
+    vpsId: summary.vpsId,
+    vmName: summary.vmName,
+    planId: summary.planId,
+    planName: summary.planName,
+    planSpecs: summary.planSpecs,
+    packagePrice: summary.packagePrice,
+    autoRenew: true,
+    cycleStartedAt: cycleStart,
+    renewalAt,
+    isTestScenario: false,
+  });
+
+  return {
+    enrolled: true,
+    lifecycleSubscriptionId: created.subscription_id,
+    ...summary,
+  };
 }
 
 // ------------------------------------------------------------------------------
@@ -402,9 +556,10 @@ async function powerOffCustomerVms(sub, { vmAdapter } = {}) {
   if (sub.is_test_scenario) {
     return { poweredOff: [sub.vm_name || `test-vps-${sub.vps_id}`], simulated: true };
   }
-  const vms = await prisma.virtualMachine.findMany({
-    where: { userId: Number(sub.customer_id), status: { notIn: ['TERMINATED', 'FAILED'] } },
-  });
+  const vmWhere = sub.source_subscription_id
+    ? { subscriptionId: Number(sub.source_subscription_id), status: { notIn: ['TERMINATED', 'FAILED'] } }
+    : { userId: Number(sub.customer_id), status: { notIn: ['TERMINATED', 'FAILED'] } };
+  const vms = await prisma.virtualMachine.findMany({ where: vmWhere });
   const poweredOff = [];
   for (const vm of vms) {
     try {
@@ -423,9 +578,10 @@ async function powerOnCustomerVms(sub, { vmAdapter } = {}) {
   if (sub.is_test_scenario) {
     return { poweredOn: [sub.vm_name || `test-vps-${sub.vps_id}`], simulated: true };
   }
-  const vms = await prisma.virtualMachine.findMany({
-    where: { userId: Number(sub.customer_id), status: 'SUSPENDED' },
-  });
+  const vmWhere = sub.source_subscription_id
+    ? { subscriptionId: Number(sub.source_subscription_id), status: 'SUSPENDED' }
+    : { userId: Number(sub.customer_id), status: 'SUSPENDED' };
+  const vms = await prisma.virtualMachine.findMany({ where: vmWhere });
   const poweredOn = [];
   for (const vm of vms) {
     try {
@@ -451,9 +607,10 @@ async function destroyCustomerVmsAndStorage(sub, { dryRun = true, vmAdapter } = 
       backupsPurged: true,
     };
   }
-  const vms = await prisma.virtualMachine.findMany({
-    where: { userId: Number(sub.customer_id), status: { not: 'TERMINATED' } },
-  });
+  const vmWhere = sub.source_subscription_id
+    ? { subscriptionId: Number(sub.source_subscription_id), status: { not: 'TERMINATED' } }
+    : { userId: Number(sub.customer_id), status: { not: 'TERMINATED' } };
+  const vms = await prisma.virtualMachine.findMany({ where: vmWhere });
   const deletedVms = [];
   for (const vm of vms) {
     try {
@@ -510,6 +667,16 @@ export async function executeLifecycleJob({
       ttlHours: policy.signed_link_ttl_hours,
     });
 
+    const savedCard = await prisma.userPaymentMethod
+      .findFirst({
+        where: { userId: Number(sub.customer_id), isDefault: true },
+        select: { cardBrand: true, last4: true },
+      })
+      .catch(() => null);
+    const cardSummary = savedCard
+      ? `${savedCard.cardBrand} ending in •••• ${savedCard.last4}`
+      : 'Default saved card on file';
+
     const mailRes = await sendBillingLifecycleEmail({
       to: sub.customer_email,
       templateKey,
@@ -520,6 +687,7 @@ export async function executeLifecycleJob({
         vpsId: sub.vps_id,
         amount: P,
         renewalAt: sub.renewal_at,
+        cardSummary,
         actionUrl,
       },
     });
@@ -734,6 +902,12 @@ export async function executeLifecycleJob({
       `UPDATE [dbo].[Users] SET billing_status = 'OVERDUE' WHERE user_id = @P1`,
       sub.customer_id
     );
+    if (sub.source_subscription_id) {
+      await prisma.subscription.update({
+        where: { subscriptionId: Number(sub.source_subscription_id) },
+        data: { status: 'SUSPENDED' },
+      }).catch(() => {});
+    }
 
     // Schedule Day 60, Day 83, Day 90
     await enqueueBillingJob({
@@ -1205,6 +1379,17 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
     );
     await cancelPendingJobsForSubscription(sub.subscription_id, ['GRACE_RETRY_1', 'GRACE_RETRY_2', 'DAY30_SUSPEND', 'DAY33_SUSPEND']);
 
+    if (sub.source_subscription_id) {
+      await prisma.subscription.update({
+        where: { subscriptionId: Number(sub.source_subscription_id) },
+        data: {
+          status: 'ACTIVE',
+          nextBillingDate: nextRenewalAt,
+          endDate: nextRenewalAt,
+        },
+      }).catch(() => {});
+    }
+
     const refreshed = await getLifecycleSubscription(sub.subscription_id);
     await scheduleInitialCycleJobs(refreshed, policy);
 
@@ -1361,7 +1546,7 @@ async function attemptRenewalCharge({ sub, invoice, pdf, attemptNumber, policy, 
 
     // All 3 retry attempts exhausted -> immediately suspend VMs & apply flat 10% late fee
     if (attemptNumber >= retryMaxAttempts) {
-      return executeBillingLifecycleJob({
+      return executeLifecycleJob({
         subscriptionId: sub.subscription_id,
         jobType: 'DAY30_SUSPEND',
         actorJob,

@@ -118,6 +118,12 @@ export async function ensureBillingLifecycleSchema() {
     `IF COL_LENGTH('dbo.Billing_Subscriptions', 'plan_specs') IS NULL
        ALTER TABLE [dbo].[Billing_Subscriptions] ADD plan_specs NVARCHAR(255) NULL;`,
 
+    `IF COL_LENGTH('dbo.Billing_Subscriptions', 'source_subscription_id') IS NULL
+       ALTER TABLE [dbo].[Billing_Subscriptions] ADD source_subscription_id INT NULL;`,
+
+    `IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_BillingSub_SourceSub' AND object_id = OBJECT_ID('dbo.Billing_Subscriptions'))
+       CREATE UNIQUE INDEX UX_BillingSub_SourceSub ON [dbo].[Billing_Subscriptions](source_subscription_id) WHERE source_subscription_id IS NOT NULL;`,
+
     `IF OBJECT_ID('dbo.Billing_Invoices', 'U') IS NULL
      CREATE TABLE [dbo].[Billing_Invoices] (
        invoice_id       INT IDENTITY(1,1) PRIMARY KEY,
