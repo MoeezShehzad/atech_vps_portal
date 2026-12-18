@@ -47,6 +47,20 @@ import {
   dispatchBroadcastNotification,
   getBroadcastJobStatus,
   getBroadcastHistory,
+  exportCustomerEmailAuditLogs,
+  getBroadcastStats,
+  getBroadcastEngineStatus,
+  pauseBroadcastEngine,
+  resumeBroadcastEngine,
+  getBroadcastSettings,
+  updateBroadcastSettings,
+  getDeliverabilityHealth,
+  sendBroadcastTest,
+  controlBroadcastCampaign,
+  getBroadcastCampaignRecipients,
+  getEmailSuppressions,
+  addEmailSuppression,
+  removeEmailSuppression,
   getAdminReports,
   exportAdminReportCSV,
   getAdminVmLogs,
@@ -110,6 +124,20 @@ router.get('/broadcasts/email-logs', getCustomerEmailAuditLogs);
 router.post('/broadcasts/dispatch', dispatchBroadcastNotification);
 router.get('/broadcasts/job/:jobId', getBroadcastJobStatus);
 router.get('/broadcasts/history', getBroadcastHistory);
+router.get('/broadcasts/email-logs/export', exportCustomerEmailAuditLogs);
+router.get('/broadcasts/stats', getBroadcastStats);
+router.get('/broadcasts/engine', getBroadcastEngineStatus);
+router.post('/broadcasts/engine/pause', pauseBroadcastEngine);
+router.post('/broadcasts/engine/resume', resumeBroadcastEngine);
+router.get('/broadcasts/settings', getBroadcastSettings);
+router.put('/broadcasts/settings', updateBroadcastSettings);
+router.get('/broadcasts/health', getDeliverabilityHealth);
+router.post('/broadcasts/test', sendBroadcastTest);
+router.get('/broadcasts/suppressions', getEmailSuppressions);
+router.post('/broadcasts/suppressions', addEmailSuppression);
+router.delete('/broadcasts/suppressions/:email', removeEmailSuppression);
+router.get('/broadcasts/:id/recipients', getBroadcastCampaignRecipients);
+router.post('/broadcasts/:id/:action', controlBroadcastCampaign);
 
 // Broadcast aliases
 router.post('/broadcast', dispatchBroadcastNotification);

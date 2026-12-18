@@ -36,6 +36,7 @@ import geoRoutes from './routes/geoRoutes.js';
 import siteRoutes from './routes/siteRoutes.js';
 import policyRoutes from './routes/policyRoutes.js';
 import companyRoutes from './routes/companyRoutes.js';
+import emailPublicRoutes from './routes/emailPublicRoutes.js';
 import { setupTerminalWebSocket, setupTerminalHttpFallback } from './services/terminalService.js';
 import { setupGuacamoleWebSocket } from './services/guacamoleService.js';
 import { startTicketAutomationWorker } from './services/ticketAutomationService.js';
@@ -191,6 +192,7 @@ app.use('/api/geo', geoRoutes);
 app.use('/api/sites', siteRoutes);
 app.use('/api/policies', policyRoutes);
 app.use('/api/company', companyRoutes);
+app.use('/api/email', emailPublicRoutes); // Public: one-click unsubscribe (RFC 8058)
 setupTerminalHttpFallback(app);
 
 // Public announcements route for website navbar ticker (Cached for 5 minutes)

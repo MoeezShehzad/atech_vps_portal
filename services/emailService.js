@@ -1,4 +1,7 @@
 import nodemailer from 'nodemailer';
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { logCustomerEmail } from './emailAuditService.js';
 
 // ==============================================================================
@@ -11,9 +14,123 @@ import { logCustomerEmail } from './emailAuditService.js';
 //          4. alerts@atechconsult.com         -> Infrastructure Alerts, System Monitoring
 // ==============================================================================
 
+// ES module imports run before server.js calls dotenv.config(), so load .env here
+// explicitly (relative to this file) before any transporter reads its credentials.
+dotenv.config({ path: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.env') });
+
+for (const key of ['SMTP_SUPPORT_PASS', 'SMTP_NOREPLY_PASS', 'SMTP_BILLING_PASS', 'SMTP_ALERTS_PASS']) {
+  if (!process.env[key]) {
+    console.error(`[EmailService] ${key} is not set in .env — that mailbox cannot send email.`);
+  }
+}
+
 const SMTP_HOST = process.env.SMTP_HOST || 'mail.atechconsult.com';
 const SMTP_PORT = Number(process.env.SMTP_PORT) || 465;
 const SMTP_SECURE = process.env.SMTP_SECURE === 'false' ? false : true;
+
+
+// ------------------------------------------------------------------------------
+// Rich audit logging for automated (transactional) emails
+//  - links the email to the customer account (user id, name, country, state)
+//  - records the real From mailbox, email type, SMTP response and plain-text body
+//  - NEVER stores bodies of security-sensitive mail (OTP codes, reset links,
+//    VM credentials, sign-in alerts) — those are logged as "withheld"
+// ------------------------------------------------------------------------------
+const SENSITIVE_SUBJECT_RE = /(verify|verification|password|reset|otp|one[- ]time|\bcode\b|credential|ready to connect|sign-in|signin|login|log in|invitation|sudo)/i;
+
+function extractAddress(v) {
+  if (!v) return null;
+  if (typeof v === 'object' && v.address) return String(v.address).toLowerCase();
+  const m = String(v).match(/<([^>]+)>/);
+  return (m ? m[1] : String(v)).trim().toLowerCase();
+}
+
+function htmlToPlainText(html) {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|h[1-6]|li|table)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&middot;/g, '·')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
+function inferEmailType(subject, mailboxUser) {
+  const s = String(subject || '').toLowerCase();
+  if (/verify|verification/.test(s)) return 'ACCOUNT_VERIFICATION';
+  if (/password|reset/.test(s)) return 'PASSWORD_RESET';
+  if (/\botp\b|code/.test(s)) return 'OTP_CODE';
+  if (/sign-in|login|security alert/.test(s)) return 'SECURITY_ALERT';
+  if (/ready to connect|server .* is ready/.test(s)) return 'VM_PROVISIONED';
+  if (/receipt|invoice|payment|refund|trial|subscription/.test(s)) return 'BILLING';
+  if (/ticket|contact form|we received your message/.test(s)) return 'SUPPORT';
+  if (/suspend|paused|retention|termination|decommission|reactivat/.test(s)) return 'SERVICE_LIFECYCLE';
+  if (/invitation/.test(s)) return 'TEAM_INVITE';
+  const m = String(mailboxUser || '').toLowerCase();
+  if (m.includes('billing')) return 'BILLING';
+  if (m.includes('support')) return 'SUPPORT';
+  if (m.includes('alerts')) return 'SYSTEM_ALERT';
+  return 'ACCOUNT';
+}
+
+async function logTransactionalEmail({ mailOptions, recipientList, mailboxUser, info, error }) {
+  const subject = mailOptions?.subject || '(No Subject)';
+  const sensitive = SENSITIVE_SUBJECT_RE.test(subject);
+  let bodyText = null;
+  if (sensitive) {
+    bodyText = '[Body withheld — this email contains security-sensitive data such as codes, links or credentials]';
+  } else {
+    const raw = mailOptions?.text ? String(mailOptions.text) : htmlToPlainText(mailOptions?.html);
+    bodyText = raw ? raw.slice(0, 20000) : null;
+  }
+  const fromAddress = extractAddress(mailOptions?.from) || mailboxUser;
+  const emailType = inferEmailType(subject, mailboxUser);
+
+  for (const rawRecipient of recipientList) {
+    const recipientEmail = extractAddress(rawRecipient);
+    let user = null;
+    try {
+      const { default: prisma } = await import('../lib/prisma.js');
+      user = await prisma.user.findUnique({
+        where: { email: recipientEmail },
+        select: { userId: true, fullName: true, country: true, state: true },
+      });
+    } catch (_) {}
+
+    await logCustomerEmail({
+      userId: user?.userId || null,
+      recipientEmail,
+      recipientName: user?.fullName || null,
+      country: user?.country || null,
+      state: user?.state || null,
+      subject,
+      bodyText,
+      targetMode: 'TRANSACTIONAL',
+      targetAudience: 'TRANSACTIONAL',
+      category: 'TRANSACTIONAL',
+      emailType,
+      priority: 'normal',
+      senderMailbox: fromAddress,
+      channel: 'EMAIL',
+      status: error ? 'FAILED' : 'SENT',
+      messageId: info?.messageId || null,
+      smtpResponse: error ? error.response || null : info?.response || null,
+      errorMessage: error ? `${error.responseCode ? `[${error.responseCode}] ` : ''}${error.message}` : null,
+      sentBy: 'system',
+      attempts: 1,
+    });
+  }
+}
 
 // Helper to create hardened pooled transporter with automatic 8-month customer email audit logging
 function createMailTransporter(user, pass) {
@@ -40,42 +157,20 @@ function createMailTransporter(user, pass) {
       ? mailOptions.to
       : String(mailOptions?.to || '').split(',').map((s) => s.trim()).filter(Boolean);
 
+    let info = null;
+    let error = null;
     try {
-      const info = await originalSendMail(mailOptions, ...rest);
-      if (!alreadyLogged && recipientList.length > 0) {
-        for (const recipientEmail of recipientList) {
-          logCustomerEmail({
-            recipientEmail,
-            subject: mailOptions?.subject || '(No Subject)',
-            category: 'TRANSACTIONAL',
-            priority: 'normal',
-            senderMailbox: user,
-            channel: 'EMAIL',
-            status: 'SENT',
-            messageId: info?.messageId || null,
-            sentBy: 'system',
-          }).catch(() => {});
-        }
-      }
-      return info;
+      info = await originalSendMail(mailOptions, ...rest);
     } catch (err) {
-      if (!alreadyLogged && recipientList.length > 0) {
-        for (const recipientEmail of recipientList) {
-          logCustomerEmail({
-            recipientEmail,
-            subject: mailOptions?.subject || '(No Subject)',
-            category: 'TRANSACTIONAL',
-            priority: 'normal',
-            senderMailbox: user,
-            channel: 'EMAIL',
-            status: 'FAILED',
-            errorMessage: err.message,
-            sentBy: 'system',
-          }).catch(() => {});
-        }
-      }
-      throw err;
+      error = err;
     }
+
+    if (!alreadyLogged && recipientList.length > 0) {
+      logTransactionalEmail({ mailOptions, recipientList, mailboxUser: user, info, error }).catch(() => {});
+    }
+
+    if (error) throw error;
+    return info;
   };
 
   return transporter;
@@ -84,22 +179,22 @@ function createMailTransporter(user, pass) {
 // 1. Dedicated Transporters
 export const transporterSupport = createMailTransporter(
   process.env.SMTP_SUPPORT_USER || 'customer-support@atechconsult.com',
-  process.env.SMTP_SUPPORT_PASS || 'uTJ5+5CbUG'
+  process.env.SMTP_SUPPORT_PASS
 );
 
 export const transporterNoReply = createMailTransporter(
   process.env.SMTP_NOREPLY_USER || 'no-reply@atechconsult.com',
-  process.env.SMTP_NOREPLY_PASS || 'Q)9zVhm9BQ'
+  process.env.SMTP_NOREPLY_PASS
 );
 
 export const transporterBilling = createMailTransporter(
   process.env.SMTP_BILLING_USER || 'billing@atechconsult.com',
-  process.env.SMTP_BILLING_PASS || '{tSvuZA9Wj'
+  process.env.SMTP_BILLING_PASS
 );
 
 export const transporterAlerts = createMailTransporter(
   process.env.SMTP_ALERTS_USER || 'alerts@atechconsult.com',
-  process.env.SMTP_ALERTS_PASS || 'yykFkq[55g'
+  process.env.SMTP_ALERTS_PASS
 );
 
 // Mail addresses

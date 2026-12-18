@@ -415,9 +415,11 @@ export function ModernCountrySelect({
               <span className="text-sm font-medium text-slate-900 dark:text-white truncate">
                 {selectedCountry.name}
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono shrink-0">
-                ({selectedCountry.dialCode})
-              </span>
+              {selectedCountry.dialCode ? (
+                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono shrink-0">
+                  ({selectedCountry.dialCode})
+                </span>
+              ) : null}
             </>
           ) : (
             <span className="text-sm text-slate-400 dark:text-slate-500">Select Country...</span>
